@@ -54,4 +54,6 @@ Tests need a built `Speechbrew` folder next to `Speechbrew-src`. Run each file i
 ..\Speechbrew\runtime\python\python.exe -B -s tests\test_audio.py
 ```
 
-Built with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), PySide6, SoundCard and FFmpeg.
+## License
+
+Speechbrew is under the [GNU General Public License v3.0](LICENSE). It uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp), Qt (PySide6), FFmpeg, Python and other components under their own licenses, all listed in [licenses](licenses/README.md).

@@ -122,7 +122,14 @@ function Step-app {
   if (Test-Path "$Dist\app") { Remove-Item -Recurse -Force "$Dist\app" }
   Copy-Item -Recurse "$Root\app" "$Dist\app"
   Get-ChildItem "$Dist\app" -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
-  Copy-Item "$Root\README*.md" $Dist
+  Copy-Item "$Root\README*.md","$Root\LICENSE" $Dist
+  if (Test-Path "$Dist\licenses") { Remove-Item -Recurse -Force "$Dist\licenses" }
+  Copy-Item -Recurse "$Root\licenses" "$Dist\licenses"
+  # LGPL: исходники FFmpeg и способ сборки идут вместе с программой
+  New-Item -ItemType Directory -Force "$Dist\licenses\ffmpeg-source" | Out-Null
+  Fetch "https://ffmpeg.org/releases/ffmpeg-$FfmpegVer.tar.xz" "$Cache\ffmpeg-$FfmpegVer.tar.xz" $FfmpegSha
+  Fetch "https://github.com/madler/zlib/releases/download/v$ZlibVer/zlib-$ZlibVer.tar.xz" "$Cache\zlib-$ZlibVer.tar.xz" $ZlibSha
+  Copy-Item "$Cache\ffmpeg-$FfmpegVer.tar.xz","$Cache\zlib-$ZlibVer.tar.xz","$Root\tools\build_ffmpeg.sh" "$Dist\licenses\ffmpeg-source"
   if (-not (Test-Path "$Llvm\bin")) {  # компилятор нужен только для самого exe
     if (Test-Path "$Dist\Speechbrew.exe") { return }
     Step-llvm

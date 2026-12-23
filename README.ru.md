@@ -117,6 +117,7 @@ Small и Large v3 Turbo уже внутри. Остальные скачиваю
 | `app/settings.py`, `app/paths.py` | настройки и пути |
 | `tools/build_windows.ps1`, `tools/build_linux.sh` | сборка |
 | `tools/build_ffmpeg.sh` | сборка FFmpeg без GPL |
+| `tools/licenses.py` | собирает тексты лицензий в `licenses` |
 | `tests` | автоматические проверки |
 
 **Windows.** Нужны Git и интернет, права администратора не нужны. Сборка кладёт готовую программу в папку `Speechbrew` рядом с папкой исходников:
@@ -140,3 +141,7 @@ powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 app
 ```
 
 **Linux.** Скрипт `tools/build_linux.sh` написан, но готовой версии для Linux ещё нет: сборка целиком не проверялась. Папки для Windows и Linux будут разные, а `models` общая.
+
+## Лицензия
+
+Код программы под лицензией [GPL-3.0](LICENSE): его можно использовать, менять и распространять, но изменённую версию нужно распространять под той же лицензией и с исходным кодом. Внутри есть чужие компоненты под своими лицензиями, например Qt и FFmpeg под LGPL. Полный список лежит в [licenses](licenses/README.md).

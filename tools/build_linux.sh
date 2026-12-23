@@ -107,7 +107,10 @@ step_app() {
   rm -rf "$DIST/app"; cp -r "$ROOT/app" "$DIST/app"
   find "$DIST/app" -name __pycache__ -prune -exec rm -rf {} +
   install -m755 "$ROOT/tools/launcher_linux.sh" "$DIST/Speechbrew.sh"
-  cp "$ROOT"/README*.md "$DIST/"
+  cp "$ROOT"/README*.md "$ROOT/LICENSE" "$DIST/"
+  rm -rf "$DIST/licenses"; cp -r "$ROOT/licenses" "$DIST/licenses"
+  mkdir -p "$DIST/licenses/ffmpeg-source"
+  cp "$CACHE/ffmpeg-$FFMPEG_VERSION.tar.xz" "$CACHE/zlib-$ZLIB_VERSION.tar.xz" "$ROOT/tools/build_ffmpeg.sh" "$DIST/licenses/ffmpeg-source/"
   # Библиотеки, которые нужны Qt под X11, но на чистой системе часто отсутствуют.
   local qtlib; qtlib="$(echo "$DIST"/runtime/python/lib/python3*/site-packages/PySide6/Qt/lib)"
   local l
