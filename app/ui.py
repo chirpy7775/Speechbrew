@@ -182,7 +182,7 @@ class Window(QWidget):
         self.results = {}                    # id(строки) -> сегменты
         self.closing = False
 
-        self.setWindowTitle("Speechbrew")
+        self.setWindowTitle(f"Speechbrew {paths.VERSION}")
         icon = Path(__file__).with_name("icon.png")
         if icon.exists():
             self.setWindowIcon(QIcon(str(icon)))

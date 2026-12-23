@@ -4,6 +4,7 @@ import sys
 import time
 from pathlib import Path
 
+VERSION = "1.0.0"
 ROOT = Path(os.environ.get("SPEECHBREW_HOME") or Path(__file__).resolve().parent.parent)
 WINDOWS = sys.platform == "win32"
 _EXE = ".exe" if WINDOWS else ""

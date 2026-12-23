@@ -29,6 +29,7 @@ $Cache = Join-Path $Root 'build'
 $Dist  = if ($env:SPEECHBREW_DIST) { $env:SPEECHBREW_DIST } else { Join-Path (Split-Path -Parent $Root) 'Speechbrew' }
 $Llvm  = "$Cache\llvm-mingw-$LlvmTag-ucrt-x86_64"
 $Conda = "$Cache\conda\env"
+$Version = [regex]::Match([IO.File]::ReadAllText("$Root\app\paths.py"), 'VERSION = "([\d.]+)"').Groups[1].Value
 foreach ($d in $Cache, $Dist, "$Dist\runtime", "$Dist\models") { New-Item -ItemType Directory -Force $d | Out-Null }
 
 function Run([string]$exe, [string[]]$argv) {
@@ -134,9 +135,11 @@ function Step-app {
     if (Test-Path "$Dist\Speechbrew.exe") { return }
     Step-llvm
   }
+  $text = "#define VERSION_NUMBERS $($Version.Replace('.',',')),0`n#define VERSION_TEXT `"$Version`"`n"
+  [IO.File]::WriteAllText("$Cache\version.h", $text)
   Push-Location "$Root\tools"
   try {
-    Run "$Llvm\bin\x86_64-w64-mingw32-windres.exe" @('launcher.rc','-O','coff','-o',"$Cache\launcher.res")
+    Run "$Llvm\bin\x86_64-w64-mingw32-windres.exe" @("-I$Cache",'launcher.rc','-O','coff','-o',"$Cache\launcher.res")
     Run "$Llvm\bin\x86_64-w64-mingw32-clang.exe" @('-Os','-s','-static','-municode','-mwindows','launcher.c',"$Cache\launcher.res",'-o',"$Dist\Speechbrew.exe")
   } finally { Pop-Location }
 }
