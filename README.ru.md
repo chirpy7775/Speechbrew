@@ -4,7 +4,7 @@
 
 ## Запуск
 
-Открой папку `Speechbrew` и запусти `Speechbrew.exe`. Устанавливать ничего не нужно.
+Распакуй архив целиком, открой папку `Speechbrew` и запусти `Speechbrew.exe`. Устанавливать ничего не нужно. Нужна 64-разрядная Windows. Проверено на Windows 11.
 
 Если Windows покажет синее окно SmartScreen, нажми **More info** («Подробнее»), затем **Run anyway** («Выполнить в любом случае»). Так бывает, потому что программа не подписана.
 
@@ -102,6 +102,7 @@ Small и Large v3 Turbo уже внутри. Остальные скачиваю
 | `models` | модели |
 | `data` | настройки и временные файлы |
 | `app`, `engine`, `runtime` | сама программа, не трогай |
+| `licenses` | лицензии всего, что внутри. Если передаёшь программу другим, оставь эту папку |
 
 ## Для разработки
 
@@ -131,6 +132,14 @@ powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1
 ```
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 app
 ```
+
+**Релиз.** Поменяй номер `VERSION` в `app/paths.py`, собери программу и запусти:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 release
+```
+
+Рядом с папкой исходников появится архив `Speechbrew-<версия>-windows-x64.zip` и файл с его контрольной суммой. Настройки, записи, тексты и твои собственные модели в архив не попадают. Если менялись версии библиотек, перед этим запусти `tools/licenses.py` и поправь `licenses/README.md`.
 
 После сборки папку `build` можно удалить, она занимает несколько гигабайт.
 

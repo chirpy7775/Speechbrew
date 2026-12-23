@@ -1,14 +1,16 @@
 # Speechbrew
 
+![Speechbrew window](screenshots/en3_file.png)
+
 Инструкция на русском: [README.ru.md](README.ru.md)
 
 Turns video, audio, microphone and computer sound into text. Works offline, on the CPU or any GPU with Vulkan (Intel, AMD, NVIDIA).
 
 ## Start
 
-Windows: `Speechbrew.exe`. Linux: `Speechbrew.sh`.
+Unpack the whole archive and run `Speechbrew.exe`. Needs 64-bit Windows. Tested on Windows 11.
 
-Nothing to install. To move the program to another computer, copy the whole `Speechbrew` folder, models included. Windows and Linux builds are different, but the `models` folder can be copied between them.
+Nothing to install. To move the program to another computer, copy the whole `Speechbrew` folder, models included.
 
 ## Files
 
@@ -53,6 +55,8 @@ Tests need a built `Speechbrew` folder next to `Speechbrew-src`. Run each file i
 ```
 ..\Speechbrew\runtime\python\python.exe -B -s tests\test_audio.py
 ```
+
+To make a release, change `VERSION` in `app/paths.py`, build, then run `tools\build_windows.ps1 release`. The archive appears next to `Speechbrew-src` and contains no settings, recordings or transcripts. After changing library versions, run `tools/licenses.py` and update `licenses/README.md`.
 
 ## License
 
