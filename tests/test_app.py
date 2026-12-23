@@ -1,0 +1,204 @@
+import re
+import time
+import unittest
+
+import common
+from common import HOME, audio, np, paths, spin, until
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import QAbstractButton, QLabel, QMessageBox
+
+import devices
+import engine
+import export
+import ui
+
+GPU = [{"index": 0, "name": "Test GPU", "discrete": True}]
+
+
+class FakeRecorder(QThread):
+    level, elapsed, warning, done = Signal(float), Signal(float), Signal(str), Signal(str)
+
+    def __init__(self, path, *args):
+        super().__init__(args[-1])
+        self.path, self.stopped = path, False
+
+    def stop(self):
+        self.stopped = True
+
+    def run(self):
+        wav = audio.WavFile(self.path)
+        while not self.stopped:
+            wav.write(np.full(1600, 5000, np.int16))
+            time.sleep(.02)
+        wav.close()
+        self.done.emit("")
+
+
+class FakeJob(QThread):
+    """Стоит вместо FileJob и LiveJob: выдаёт две фразы и ждёт."""
+    segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
+    lag, done = Signal(float), Signal(object, str)
+    made, hold = [], True
+
+    def __init__(self, source, cfg, gpus, parent):
+        super().__init__(parent)
+        self.source, self.gpus, self.segments, self.end = str(source), gpus, [], None
+        FakeJob.made.append(self)
+
+    def cancel(self):
+        self.end = "cancel"
+
+    def finish(self):
+        self.end = "finish"
+
+    def run(self):
+        for seg in ((0, 1, "Первая фраза."), (1, 2, "Вторая фраза.")):
+            self.segments.append(seg)
+            self.segment.emit(seg)
+        while FakeJob.hold and not self.end:
+            time.sleep(.02)
+        self.done.emit(None if self.end == "cancel" else self.segments, "")
+
+
+class App(unittest.TestCase):
+    def setUp(self):
+        self.saved = audio.Recorder, engine.FileJob, engine.LiveJob, devices.find_gpus, QMessageBox.question
+        audio.Recorder, engine.FileJob, engine.LiveJob = FakeRecorder, FakeJob, FakeJob
+        devices.find_gpus = lambda: GPU
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+        FakeJob.made, FakeJob.hold = [], True
+        (paths.MODELS / "ggml-small-q5_1.bin").write_bytes(b"x")
+        for folder in (paths.TRANSCRIPTS, paths.RECORDINGS):
+            for f in folder.iterdir():
+                f.unlink()
+
+    def tearDown(self):
+        self.w.close()
+        spin(50)
+        audio.Recorder, engine.FileJob, engine.LiveJob, devices.find_gpus, QMessageBox.question = self.saved
+
+    def window(self, ready=True):
+        self.w = ui.Window()
+        self.w.show()
+        if ready:
+            self.assertTrue(until(lambda: not self.w.probing, 5))
+        return self.w
+
+    def texts(self):
+        return sorted(p.name for p in paths.TRANSCRIPTS.iterdir())
+
+    def test_closing_keeps_live_text(self):
+        w = self.window()
+        w.start_record()
+        self.assertTrue(until(lambda: len(w.segments) == 2, 5))
+        w.close()
+        spin(200)
+        name = w.record_path.stem
+        self.assertEqual(self.texts(), [f"{name} (incomplete).srt", f"{name} (incomplete).txt"])
+        self.assertIn("Вторая", (paths.TRANSCRIPTS / self.texts()[1]).read_text("utf-8-sig"))
+
+    def test_stopping_keeps_text_and_file_can_restart(self):
+        w = self.window()
+        w.add_files([HOME / "lecture.mp3"], start=True)
+        self.assertTrue(until(lambda: len(w.segments) == 2, 5))
+        w.toggle_queue()
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertEqual(self.texts(), ["lecture (incomplete).srt", "lecture (incomplete).txt"])
+        FakeJob.hold = False
+        w.toggle_queue()
+        self.assertTrue(until(lambda: "lecture.txt" in self.texts(), 5))
+
+    def test_live_waits_for_gpu(self):
+        devices.find_gpus = lambda: time.sleep(1.5) or GPU
+        w = self.window(ready=False)
+        w.start_record()
+        self.assertTrue(until(lambda: w.live, 5))
+        self.assertEqual(w.live.gpus, GPU)
+
+    def test_new_recording_goes_before_stopped_file(self):
+        w = self.window()
+        w.live_on.setChecked(False)
+        w.add_files([HOME / "old.mp3"], start=True)
+        until(lambda: w.job, 5)
+        w.toggle_queue()
+        until(lambda: not w.job, 5)
+        w.start_record()
+        spin(300)
+        w.toggle_record()
+        self.assertTrue(until(lambda: w.job, 5))
+        self.assertIn("Recording", FakeJob.made[-1].source)
+        w.live_on.setChecked(True)
+
+    def test_folder_is_scanned_without_freezing(self):
+        folder = HOME / "курс"
+        (folder / "неделя 1").mkdir(parents=True, exist_ok=True)
+        for n in ("а.mp4", "неделя 1/б.MP3", "конспект.docx"):
+            (folder / n).write_bytes(b"x")
+        w = self.window()
+        walk = ui.os.walk
+        ui.os.walk = lambda p: time.sleep(1) or walk(p)
+        try:
+            start = time.monotonic()
+            w.add_files([folder])
+            self.assertLess(time.monotonic() - start, .3)
+            self.assertTrue(until(lambda: w.queue.topLevelItemCount() == 2, 5))
+        finally:
+            ui.os.walk = walk
+
+    def test_all_formats_share_one_name(self):
+        w = self.window()
+        (paths.TRANSCRIPTS / "Лекция.txt").write_text("старое", "utf-8")
+        self.assertEqual(w.save([(0, 1, "а")], "Лекция"), ["Лекция (2).txt", "Лекция (2).srt"])
+        self.assertEqual((paths.TRANSCRIPTS / "Лекция.txt").read_text("utf-8"), "старое")
+
+    def test_added_model_appears(self):
+        w = self.window()
+        mine = paths.MODELS / "mine.bin"
+        mine.write_bytes(b"x")
+        w.show_models()
+        self.assertGreaterEqual(w.model.findData("mine.bin"), 0)
+        w.models_dialog.close()
+        mine.unlink()
+
+    def test_each_row_shows_its_own_text(self):
+        FakeJob.hold = False
+        w = self.window()
+        w.add_files([HOME / "1.mp3", HOME / "2.mp3"], start=True)
+        self.assertTrue(until(lambda: len(self.texts()) == 4 and not w.job, 5))
+        w.queue.setCurrentItem(w.queue.topLevelItem(0))
+        self.assertEqual((w.title.text(), len(w.segments)), ("1.mp3", 2))
+
+    def test_interface_is_english(self):
+        w = self.window()
+        shown = [x.text() for kind in (QLabel, QAbstractButton) for x in w.findChildren(kind)]
+        self.assertEqual([t for t in shown if re.search("[А-Яа-яЁё]", t)], [])
+
+
+class Pure(unittest.TestCase):
+    def test_subtitle_lines(self):
+        text = "Отдельные умы уже задолго до революции ясно видели ошибочность этих начал"
+        lines = export.two_lines(text).split("\n")
+        self.assertEqual((len(lines), " ".join(lines)), (2, text))
+        self.assertLess(max(map(len, lines)), 43)
+
+    def test_cut_only_in_pauses(self):
+        rng = np.random.default_rng(0)
+        noise = lambda sec, amp: rng.normal(0, amp, int(sec * 16000)).astype(np.int16)
+        for loud, quiet in ((3000, 20), (100, 4)):
+            cut = engine.find_cut(np.concatenate([noise(6, loud), noise(.6, quiet), noise(2, loud)]), False) / 16000
+            self.assertTrue(6 < cut < 6.6, cut)
+        self.assertEqual(engine.find_cut(noise(20, 3000), False), 0)
+
+    def test_tracks(self):
+        line = "  Stream #0:{}{}: Audio: aac (LC), 48000 Hz\n"
+        self.assertEqual(engine.mix_args(line.format(1, "")), [])
+        self.assertIn("amix=inputs=2", engine.mix_args(line.format(1, "") + line.format("2[0x3]", "(und)"))[1])
+        self.assertEqual(engine.mix_args(line.format(1, "(rus)") + line.format(2, "(eng)")), [])
+
+    def test_made_up_credits(self):
+        for text, fake in (("Субтитры сделал DimaTorzok", True), ("Сделаем субтитры к лекции", False)):
+            self.assertEqual(bool(engine.CREDITS.search(text)), fake)
+
+
+if __name__ == "__main__":
+    unittest.main()

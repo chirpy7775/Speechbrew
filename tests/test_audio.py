@@ -1,0 +1,120 @@
+import struct
+import threading
+import time
+import unittest
+
+import common
+from common import Device, WindowsDevice, audio, np, record
+
+
+class Recording(unittest.TestCase):
+    def test_mix_is_continuous(self):
+        x, warnings, done, raw = record(lambda k, w: Device(k, .1 if k == "mic" else .2), 3)
+        self.assertEqual((done, warnings), ([""], []))
+        self.assertGreater(len(x) / audio.RATE, 2.5)
+        self.assertGreater((np.abs(x - .3) < .01).mean(), .95)
+        self.assertEqual(struct.unpack("<I", raw[40:44])[0], len(raw) - 44)
+
+    def test_slow_second_device_does_not_cut_the_start(self):
+        x, _, _, _ = record(lambda k, w: Device(k, .1 if k == "mic" else .2, 3 if k == "desktop" else 0), 5)
+        self.assertGreater(len(x) / audio.RATE, 4.5)
+        self.assertGreater((np.abs(x - .1) < .01).sum() / audio.RATE, 2.5)
+        self.assertGreater((np.abs(x - .3) < .01).sum() / audio.RATE, 1)
+
+    def test_follows_new_default_device(self):
+        now = {"d": Device("Speakers", .2)}
+        threading.Timer(1.5, lambda: now.update(d=Device("Headphones", .5))).start()
+        x, warnings, _, _ = record(lambda k, w: now["d"], 5, "desktop")
+        self.assertGreater((np.abs(x - .5) < .01).sum() / audio.RATE, 1.5)
+        self.assertTrue(any("Headphones" in w for w in warnings), warnings)
+
+    def test_unplugged_device_comes_back(self):
+        start = time.monotonic()
+        broken = lambda: 1 < time.monotonic() - start < 2
+        x, warnings, _, _ = record(
+            lambda k, w: Device(k, .1, fail=broken) if k == "mic" else Device(k, .2), 6)
+        self.assertTrue(any("Not recording: microphone" in w for w in warnings))
+        self.assertGreater(len(x) / audio.RATE, 5)
+        self.assertAlmostEqual(float(x[-1600:].mean()), .3, 1)
+
+    def test_starved_thread_does_not_tear_speech(self):
+        """Процессор занят, и поток записи просыпается с опозданием до секунды."""
+        real, late = time.sleep, iter([.3, .05, 1.0, .2, .6] * 50)
+
+        def sleep(t):
+            real(t + next(late) if threading.current_thread().__class__ is audio._Source else t)
+        time.sleep = sleep
+        try:
+            x, _, done, _ = record(lambda k, w: WindowsDevice(k), 5, "desktop")
+        finally:
+            time.sleep = real
+        self.assertEqual(done, [""])
+        self.assertGreater(len(x) / audio.RATE, 3.5)
+        steps = np.diff(np.round(x * 32767).astype(int))
+        self.assertEqual(set(steps.tolist()) - {1, 0, 2, -19999}, set())
+        self.assertLess(abs(int(steps[steps > -100].sum()) - len(x)), 200)
+
+    def test_pause_in_computer_audio_keeps_its_length(self):
+        class Paused(WindowsDevice):
+            def playing(self, i):
+                return not 1.5 * audio.RATE <= i < 3 * audio.RATE
+        x, _, _, _ = record(lambda k, w: Paused(k), 4.5, "desktop")
+        quiet = np.flatnonzero(x == 0)
+        self.assertAlmostEqual(len(quiet) / audio.RATE, 1.5, delta=.06)
+        self.assertEqual(quiet[-1] - quiet[0] + 1, len(quiet))
+        self.assertAlmostEqual(quiet[0] / audio.RATE, 1.5, delta=.06)
+
+    def test_full_disk_is_reported_and_recording_kept(self):
+        original = audio.WavFile.__init__
+
+        class Full:
+            def __init__(self, f):
+                self.f, self.left = f, 60000
+
+            def write(self, data):
+                self.left -= len(data)
+                if self.left < 0:
+                    raise OSError(28, "No space left on device")
+                return self.f.write(data)
+
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+
+        def init(wav, path):
+            original(wav, path)
+            wav.f = Full(wav.f)
+        audio.WavFile.__init__ = init
+        try:
+            x, _, done, raw = record(lambda k, w: Device(k), 3, "mic")
+        finally:
+            audio.WavFile.__init__ = original
+        self.assertEqual(len(done), 1)
+        self.assertIn("disk is full", done[0])
+        self.assertGreater(len(x), 16000)
+        self.assertEqual(struct.unpack("<I", raw[40:44])[0], len(raw) - 44)
+
+    def test_no_device_at_all(self):
+        def find(kind, wanted):
+            raise RuntimeError("no microphone found")
+        _, _, done, _ = record(find, .5, "mic")
+        self.assertEqual(done, ["no microphone found"])
+
+    def test_silent_microphone_warning(self):
+        old, audio.SILENT_AFTER = audio.SILENT_AFTER, 1
+        try:
+            _, warnings, _, _ = record(lambda k, w: Device(k, 0 if k == "mic" else .2), 3)
+            _, quiet, _, _ = record(lambda k, w: Device(k, .001), 3)
+        finally:
+            audio.SILENT_AFTER = old
+        self.assertTrue(any("microphone is silent" in w for w in warnings))
+        self.assertEqual(quiet, [])
+
+    def test_stalled_source_never_cuts_the_other(self):
+        s = [audio._Source("mic", "", None), audio._Source("desktop", "", None)]
+        s[0].chunks, s[0].available = [np.ones(100, np.float32)], 100
+        self.assertEqual(len(s[0].take(60)), 60)
+        self.assertEqual(s[0].take(60).tolist(), [1.0] * 40 + [0.0] * 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,57 @@
+# Speechbrew
+
+Инструкция на русском: [README.ru.md](README.ru.md)
+
+Turns video, audio, microphone and computer sound into text. Works offline, on the CPU or any GPU with Vulkan (Intel, AMD, NVIDIA).
+
+## Start
+
+Windows: `Speechbrew.exe`. Linux: `Speechbrew.sh`.
+
+Nothing to install. To move the program to another computer, copy the whole `Speechbrew` folder, models included. Windows and Linux builds are different, but the `models` folder can be copied between them.
+
+## Files
+
+Drop video, audio or a folder into the window and click **Start**. You can also drop files onto `Speechbrew.exe` itself, and transcription starts right away. Transcripts are saved to `transcriptions`. Existing files are never overwritten.
+
+If you stop halfway, the text so far is saved as `<name> (incomplete)`. If a video has several audio tracks (OBS can record the microphone and computer sound separately), they are mixed, unless they are marked as different languages.
+
+## Record
+
+Choose a source: microphone, computer audio, or both (handy for online classes). Audio is written to `recordings` as you go, so it survives a crash. If the computer cannot keep up with the speech, the text falls behind but nothing is lost.
+
+If you plug in headphones during a recording and the device is set to `Default`, the program switches to them. It warns you when the microphone is silent, a device is disconnected or the disk is almost full.
+
+If you turn off **Show text while recording**, the recording is transcribed in full after you stop. This is slightly more accurate.
+
+## Models
+
+| Model | Size | Best for |
+|---|---|---|
+| Small | 190 MB | live text, slow computers |
+| Large v3 Turbo | 574 MB | everyday use, best balance |
+| Large v3 | 1.1 GB | best quality, slow |
+
+Click **Models…** to download others. You can also put your own whisper.cpp `.bin` model into the `models` folder.
+
+## Troubleshooting
+
+- Quiet speech goes missing: turn off **Skip silence**.
+- Out of memory: choose a smaller model.
+- GPU errors: set **Run on** to **CPU**. If the GPU fails, the program switches to the CPU by itself.
+- Windows SmartScreen warning: the program is not signed. Click **More info**, then **Run anyway**.
+
+## Building from source
+
+Only needed to change the program. The source is in the `Speechbrew-src` folder.
+
+- Windows: `powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1`. After editing `app`, add the word `app` at the end to update only that part.
+- Linux: `tools/build_linux.sh`. The script is ready but has not been tested end to end.
+
+Tests need a built `Speechbrew` folder next to `Speechbrew-src`. Run each file in `tests` like this:
+
+```
+..\Speechbrew\runtime\python\python.exe -B -s tests\test_audio.py
+```
+
+Built with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), PySide6, SoundCard and FFmpeg.
