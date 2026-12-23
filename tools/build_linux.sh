@@ -4,12 +4,16 @@
 # ВНИМАНИЕ: сборка под Linux целиком ещё не проверялась. Нужно от 4 ГБ свободной памяти.
 #
 #   tools/build_linux.sh            собрать всё
-#   tools/build_linux.sh python     только один шаг: python | toolchain | engine | models | app
+#   tools/build_linux.sh python     только один шаг: python | toolchain | engine | ffmpeg | models | app
 set -euo pipefail
 
 WHISPER_TAG=v1.9.6
 PY_RELEASE=20261215
 PY_VERSION=3.13.18
+FFMPEG_VERSION=9.0.2
+FFMPEG_SHA=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+ZLIB_VERSION=1.4
+ZLIB_SHA=4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c
 MODELS=(ggml-small-q5_1.bin ggml-large-v3-turbo-q5_0.bin)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,7 +48,7 @@ step_toolchain() {
   chmod +x "$CACHE/toolchain/micromamba"
   [ -d "$ENV/conda-meta" ] || MAMBA_ROOT_PREFIX="$CACHE/toolchain/root" "$CACHE/toolchain/micromamba" \
     create -y -q -p "$ENV" -c conda-forge --override-channels \
-    gxx_linux-64=13 sysroot_linux-64=2.28 cmake ninja shaderc spirv-headers \
+    gxx_linux-64=13 sysroot_linux-64=2.28 cmake ninja make nasm shaderc spirv-headers \
     libvulkan-headers libvulkan-loader patchelf \
     xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util libxkbcommon
 }
@@ -74,6 +78,20 @@ step_engine() {
   find "$out" -name '*.so*' -exec cp -P -t "$DIST/engine" {} +
   "$ENV/bin/x86_64-conda-linux-gnu-strip" --strip-unneeded "$DIST"/engine/whisper-* $(find "$DIST/engine" -name '*.so*' -type f)
   cp "$src/LICENSE" "$DIST/engine/LICENSE-whisper.cpp"
+}
+
+step_ffmpeg() {
+  local src="$CACHE/ffmpeg" cross="$ENV/bin/x86_64-conda-linux-gnu-"
+  mkdir -p "$src"
+  fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "$CACHE/ffmpeg-$FFMPEG_VERSION.tar.xz"
+  fetch "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.xz" "$CACHE/zlib-$ZLIB_VERSION.tar.xz"
+  (cd "$CACHE" && printf '%s  %s\n' "$FFMPEG_SHA" "ffmpeg-$FFMPEG_VERSION.tar.xz" "$ZLIB_SHA" "zlib-$ZLIB_VERSION.tar.xz" | sha256sum -c -)
+  local n
+  for n in "ffmpeg-$FFMPEG_VERSION" "zlib-$ZLIB_VERSION"; do
+    [ -d "$src/$n" ] || tar -xJf "$CACHE/$n.tar.xz" -C "$src"
+  done
+  PATH="$ENV/bin:$PATH" "$ROOT/tools/build_ffmpeg.sh" "$src" "$DIST/engine" "$cross" "${cross}gcc" "$JOBS"
+  "${cross}strip" "$DIST/engine/ffmpeg"
 }
 
 step_models() {
@@ -109,7 +127,7 @@ if [ $# -gt 0 ]; then
   for s in "$@"; do "step_$s"; done
 else
   step_python & p1=$!; step_models & p2=$!
-  step_toolchain; step_engine
+  step_toolchain; step_engine; step_ffmpeg
   wait $p1; wait $p2
   step_app
   echo "Готово: $DIST"

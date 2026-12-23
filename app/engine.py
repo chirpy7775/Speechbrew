@@ -12,7 +12,6 @@ import uuid
 import wave
 from pathlib import Path
 
-import imageio_ffmpeg
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
@@ -209,7 +208,7 @@ class FileJob(QThread):
                 pass
 
     def _extract(self, wav):
-        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        ffmpeg = paths.FFMPEG
         info = self._start([ffmpeg, "-nostdin", "-hide_banner", "-i", self.source],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE).communicate()[1]
         p = self._start([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", self.source,

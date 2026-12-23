@@ -116,6 +116,7 @@ Small и Large v3 Turbo уже внутри. Остальные скачиваю
 | `app/export.py` | TXT, SRT, VTT |
 | `app/settings.py`, `app/paths.py` | настройки и пути |
 | `tools/build_windows.ps1`, `tools/build_linux.sh` | сборка |
+| `tools/build_ffmpeg.sh` | сборка FFmpeg без GPL |
 | `tests` | автоматические проверки |
 
 **Windows.** Нужны Git и интернет, права администратора не нужны. Сборка кладёт готовую программу в папку `Speechbrew` рядом с папкой исходников:

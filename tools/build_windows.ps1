@@ -1,7 +1,7 @@
 ﻿# Собирает переносимую папку Speechbrew для Windows x64.
 # Нужен только разработчику. Права администратора не нужны, в систему ничего не ставится.
 #   powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 [шаги]
-#   шаги: python llvm conda source models engine app   (без аргументов: все по очереди)
+#   шаги: python llvm conda source models engine ffmpeg app   (без аргументов: все по очереди)
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Steps)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -13,6 +13,10 @@ $PyRelease  = '20261215'
 $PyVersion  = '3.13.18'
 $LlvmTag    = '20261215'
 $LlvmSha    = '3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797'
+$FfmpegVer  = '9.0.2'
+$FfmpegSha  = '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'  # подпись FFmpeg проверена
+$ZlibVer    = '1.4'
+$ZlibSha    = '4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c'
 $Models = [ordered]@{
   'ggml-small-q5_1.bin'          = 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb'
   'ggml-large-v3-turbo-q5_0.bin' = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
@@ -58,16 +62,16 @@ function Step-llvm {
   Fetch "https://github.com/mstorsjo/llvm-mingw/releases/download/$LlvmTag/$zip" "$Cache\$zip" $LlvmSha
   if (-not (Test-Path "$Llvm\bin\clang.exe")) { Run tar.exe @('-xf', "$Cache\$zip", '-C', $Cache) }
 }
-function Step-conda {
+function New-CondaEnv($path, [string[]]$packages) {
   New-Item -ItemType Directory -Force "$Cache\conda" | Out-Null
   $mm = "$Cache\conda\micromamba.exe"
   Fetch 'https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-win-64.exe' $mm
-  if (-not (Test-Path "$Conda\conda-meta")) {
+  if (-not (Test-Path "$path\conda-meta")) {
     $env:MAMBA_ROOT_PREFIX = "$Cache\conda\root"
-    Run $mm @('create','-y','-q','--no-rc','-p',$Conda,'-c','conda-forge','--override-channels',
-              'cmake','ninja','shaderc','spirv-headers','libvulkan-headers','libvulkan-loader')
+    Run $mm (@('create','-y','-q','--no-rc','-p',$path,'-c','conda-forge','--override-channels') + $packages)
   }
 }
+function Step-conda { New-CondaEnv $Conda @('cmake','ninja','shaderc','spirv-headers','libvulkan-headers','libvulkan-loader') }
 function Step-source {
   if (-not (Test-Path "$Cache\whisper.cpp\CMakeLists.txt")) {
     Run git.exe @('-c','advice.detachedHead=false','clone','-q','--depth','1','-b',$WhisperTag,'https://github.com/ggml-org/whisper.cpp',"$Cache\whisper.cpp")
@@ -88,12 +92,31 @@ function Step-engine {
     '-DBUILD_SHARED_LIBS=ON','-DGGML_BACKEND_DL=ON','-DGGML_NATIVE=OFF','-DGGML_CPU_ALL_VARIANTS=ON','-DGGML_VULKAN=ON','-DGGML_OPENMP=OFF',
     '-DWHISPER_BUILD_TESTS=OFF','-DWHISPER_BUILD_EXAMPLES=ON','-DWHISPER_SDL2=OFF')
   Run cmake.exe @('--build',$out,'-j',"$([Math]::Max(1,[Environment]::ProcessorCount - 4))")
-  if (Test-Path "$Dist\engine") { Remove-Item -Recurse -Force "$Dist\engine" }
-  New-Item -ItemType Directory "$Dist\engine" | Out-Null
+  New-Item -ItemType Directory -Force "$Dist\engine" | Out-Null
+  Get-ChildItem "$Dist\engine" -File | Where-Object Name -ne 'ffmpeg.exe' | Remove-Item -Force
   Copy-Item "$out\bin\whisper-cli.exe","$out\bin\whisper-server.exe" "$Dist\engine"
   Get-ChildItem $out -Recurse -Filter *.dll | Copy-Item -Destination "$Dist\engine"
   Get-ChildItem "$Dist\engine" -File | ForEach-Object { Run "$Llvm\bin\llvm-strip.exe" @('--strip-unneeded', $_.FullName) }
   Copy-Item "$Cache\whisper.cpp\LICENSE" "$Dist\engine\LICENSE-whisper.cpp.txt"
+}
+function Step-ffmpeg {
+  Step-llvm
+  New-CondaEnv "$Cache\conda\ffmpeg" @('make','nasm')
+  $src = "$Cache\ffmpeg"
+  New-Item -ItemType Directory -Force $src, "$Dist\engine" | Out-Null
+  Fetch "https://ffmpeg.org/releases/ffmpeg-$FfmpegVer.tar.xz" "$Cache\ffmpeg-$FfmpegVer.tar.xz" $FfmpegSha
+  Fetch "https://github.com/madler/zlib/releases/download/v$ZlibVer/zlib-$ZlibVer.tar.xz" "$Cache\zlib-$ZlibVer.tar.xz" $ZlibSha
+  foreach ($n in "ffmpeg-$FfmpegVer", "zlib-$ZlibVer") {
+    if (-not (Test-Path "$src\$n")) { Run tar.exe @('-xf', "$Cache\$n.tar.xz", '-C', $src) }
+  }
+  $git = Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)   # bash из Git для Windows
+  $old = $env:PATH; $env:EXTRA_LDFLAGS = '-static'
+  $env:PATH = "$git\usr\bin;$Llvm\bin;$Cache\conda\ffmpeg\Library\bin;$env:SystemRoot\System32"
+  try {
+    Run "$git\usr\bin\bash.exe" @("$Root\tools\build_ffmpeg.sh".Replace('\','/'), $src.Replace('\','/'), "$Dist\engine".Replace('\','/'),
+      'x86_64-w64-mingw32-', 'x86_64-w64-mingw32-clang', "$([Math]::Max(1,[Environment]::ProcessorCount - 4))")
+    Run "$Llvm\bin\llvm-strip.exe" @("$Dist\engine\ffmpeg.exe")
+  } finally { $env:PATH = $old }
 }
 function Step-app {
   if (Test-Path "$Dist\app") { Remove-Item -Recurse -Force "$Dist\app" }
@@ -111,5 +134,5 @@ function Step-app {
   } finally { Pop-Location }
 }
 
-if (-not $Steps) { $Steps = 'python','llvm','conda','source','models','engine','app' }
+if (-not $Steps) { $Steps = 'python','llvm','conda','source','models','engine','ffmpeg','app' }
 foreach ($s in $Steps) { $t = Get-Date; & "Step-$s"; "[$s] готово за {0:N0} с" -f ((Get-Date) - $t).TotalSeconds }

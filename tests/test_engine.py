@@ -55,8 +55,7 @@ class Engine(unittest.TestCase):
             self.assertIn(word, text)
 
     def ffmpeg(self, *args):
-        exe = engine.imageio_ffmpeg.get_ffmpeg_exe()
-        subprocess.run([exe, "-v", "error", "-y", *map(str, args)], check=True, stdin=subprocess.DEVNULL)
+        subprocess.run([paths.FFMPEG, "-v", "error", "-y", *map(str, args)], check=True, stdin=subprocess.DEVNULL)
 
     def test_file_on_gpu_or_auto(self):
         segments = self.file(SPEECH)
@@ -71,8 +70,8 @@ class Engine(unittest.TestCase):
 
     def test_speech_on_second_track(self):
         video = HOME / "obs.mkv"
-        self.ffmpeg("-i", SPEECH, "-f", "lavfi", "-t", "20", "-i", "anullsrc=r=48000:cl=stereo",
-                    "-map", "1:a", "-map", "0:a", "-c:a", "aac", video)
+        self.ffmpeg("-i", SPEECH, "-filter_complex", "anullsrc=r=48000:cl=stereo:d=20[silence]",
+                    "-map", "[silence]", "-map", "0:a", "-c:a", "aac", video)
         self.check(self.file(video))
 
     def test_live(self):
