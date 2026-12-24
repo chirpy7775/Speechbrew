@@ -1,5 +1,8 @@
 import json
+import os
+import re
 
+from export import FORMATS
 from paths import DATA
 
 DEFAULTS = {
@@ -29,20 +32,40 @@ LANGUAGES = [
 ]
 
 
+CHECKS = {
+    "language": lambda v: v in dict(LANGUAGES).values(),
+    "device": lambda v: re.fullmatch(r"auto|cpu|gpu:\d+", v),
+    "source": lambda v: v in ("mic", "desktop", "both"),
+    "threads": lambda v: 0 <= v <= 256,
+    "formats": lambda v: all(isinstance(f, str) and f in FORMATS for f in v),
+}
+
+
+def valid(key, value):
+    return key in DEFAULTS and type(value) is type(DEFAULTS[key]) and (key not in CHECKS or CHECKS[key](value))
+
+
 class Settings(dict):
     def __init__(self):
         super().__init__(DEFAULTS)
         self.path = DATA / "settings.json"
         try:
             saved = json.loads(self.path.read_text("utf-8"))
-            self.update({k: v for k, v in saved.items()
-                         if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
+            self.update({k: v for k, v in saved.items() if valid(k, v)})
         except (OSError, ValueError, AttributeError):
             pass
 
     def put(self, key, value):
+        if self[key] == value:
+            return
         self[key] = value
+        # сначала пишем рядом, потом подменяем: сбой посреди записи не сбросит настройки
+        fresh = self.path.with_suffix(".tmp")
         try:
-            self.path.write_text(json.dumps(self, ensure_ascii=False, indent=2), "utf-8")
+            with open(fresh, "w", encoding="utf-8") as f:
+                json.dump(self, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(fresh, self.path)
         except OSError:
             pass
