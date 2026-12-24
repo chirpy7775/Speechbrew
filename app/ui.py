@@ -415,9 +415,10 @@ class Window(QWidget):
         self.speaker.currentIndexChanged.connect(lambda: self.cfg.put("speaker", self.speaker.currentData() or ""))
         add(form, "Computer audio", self.speaker)
         self.live_on = check("Show text while recording", "live",
+                             "New text appears every 10 seconds. "
                              "When off, the recording is transcribed in full after you stop.")
         self.redo = check("Redo the whole recording when it ends", "redo",
-                          "Live text is cut at pauses, so sentences may break in two. After you stop, the whole "
+                          "Live text is made in 10-second pieces, so sentences may break in two. After you stop, the whole "
                           "recording is transcribed again and the clean text replaces the draft.")
         self.redo.setEnabled(self.cfg["live"])
         self.live_on.toggled.connect(self.redo.setEnabled)  # без живого текста запись и так распознаётся целиком
@@ -984,7 +985,8 @@ class Window(QWidget):
 
     def live_lag(self, sec):
         if self.recorder:
-            self.record_status.setText(f"Listening, text is {int(sec)} s behind" if sec > 15 else "Listening")
+            self.record_status.setText(f"Listening, text is {int(sec)} s behind" if sec > 30 else
+                                       "Listening, new text every 10 seconds")
         else:
             self.record_status.setText(f"Finishing the last {int(sec)} s")
 

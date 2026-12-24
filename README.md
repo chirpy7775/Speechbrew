@@ -31,7 +31,7 @@ Press **Record** under the queue. The source is chosen in **Settings**: micropho
 
 If you plug in headphones during a recording and the device is set to `Default`, the program switches to them. It warns you when the microphone is silent, a device is disconnected or the disk is almost full.
 
-Live text is cut at pauses, so sentences may break in two. With **Redo the whole recording when it ends** on, the recording is transcribed again after you stop, and the clean text replaces the draft. If you turn off **Show text while recording**, the recording is transcribed only once, after you stop.
+Live text appears every 10 seconds and is made in pieces, so sentences may break in two. With **Redo the whole recording when it ends** on, the recording is transcribed again after you stop, and the clean text replaces the draft. If you turn off **Show text while recording**, the recording is transcribed only once, after you stop.
 
 ## Models
 

@@ -4,7 +4,7 @@ import unittest
 
 import common
 from common import HOME, audio, np, paths, spin, until
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import QAbstractButton, QLabel, QMessageBox
 
 import devices
@@ -379,13 +379,56 @@ class Pure(unittest.TestCase):
         self.assertEqual((len(lines), " ".join(lines)), (2, text))
         self.assertLess(max(map(len, lines)), 43)
 
-    def test_cut_only_in_pauses(self):
+    def test_cut_prefers_pauses(self):
         rng = np.random.default_rng(0)
         noise = lambda sec, amp: rng.normal(0, amp, int(sec * 16000)).astype(np.int16)
         for loud, quiet in ((3000, 20), (100, 4)):
             cut = engine.find_cut(np.concatenate([noise(6, loud), noise(.6, quiet), noise(2, loud)]), False) / 16000
             self.assertTrue(6 < cut < 6.6, cut)
-        self.assertEqual(engine.find_cut(noise(20, 3000), False), 0)
+        gap = np.concatenate([noise(7, 3000), noise(.15, 300), noise(3, 3000)])  # речь без пауз
+        self.assertAlmostEqual(engine.find_cut(gap, False) / 16000, 7.075, delta=.05)
+
+    def live(self, seconds, think):
+        """Диктует без пауз впятеро быстрее обычного. Возвращает [(начало, длина, сколько уже записано)]."""
+        path, asked, out = HOME / "steady.wav", [], []
+
+        class Job(engine.LiveJob):
+            def _serve(self, gpu):
+                return ""
+
+            def _ask(self, url, chunk, offset):
+                asked.append((offset, len(chunk) / 16000, (path.stat().st_size - 44) / 32000))
+                time.sleep(think)
+                return []
+        wav = audio.WavFile(path)
+        job = Job(path, {"device": "cpu"}, [])
+        job.done.connect(lambda s, e: out.append(e), Qt.DirectConnection)
+        job.start()
+        speech = np.random.default_rng(0).normal(0, 3000, seconds * 16000).astype(np.int16)
+        for i in range(0, len(speech), 3200):
+            wav.write(speech[i:i + 3200])
+            time.sleep(.04)
+        wav.close()
+        job.finish()
+        self.assertTrue(job.wait(20000))
+        self.assertEqual(out, [""])
+        end = 0
+        for start, length, _ in asked:  # ничего не пропущено и не повторено
+            self.assertAlmostEqual(start, end, places=3)
+            end = start + length
+        self.assertAlmostEqual(end, seconds, places=2)
+        return asked
+
+    def test_live_text_comes_every_ten_seconds(self):
+        moments = [t for _, _, t in self.live(45, 0)]
+        self.assertGreaterEqual(len(moments), 4)
+        for a, b in zip([0] + moments, moments[:-1]):
+            self.assertTrue(9.5 < b - a < 14, moments)
+
+    def test_slow_computer_takes_bigger_pieces(self):
+        lengths = [length for _, length, _ in self.live(90, 3)]  # на кусок уходит 15 с записи
+        self.assertGreater(max(lengths[:-1]), 13)
+        self.assertLessEqual(max(lengths), 28)
 
     def test_tracks(self):
         line = "  Stream #0:{}{}: Audio: aac (LC), 48000 Hz\n"

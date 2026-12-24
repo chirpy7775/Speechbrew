@@ -274,7 +274,7 @@ class FileJob(QThread):
 # ---------- текст на лету ----------
 
 FRAME = RATE * 30 // 1000
-MIN_CUT, MAX_CUT = 4 * RATE, 28 * RATE
+STEP, MAX_CUT = 10 * RATE, 28 * RATE  # как часто обновлять текст и сколько звука брать за раз
 
 
 def gain_for(peak):
@@ -294,12 +294,12 @@ def boost_file(wav):
 
 
 def find_cut(pcm, final):
-    """Где отрезать кусок, чтобы не разорвать слово. 0 = подождать ещё звука."""
+    """Где отрезать кусок, чтобы не разорвать слово: в последней паузе второй половины,
+    а если говорят без пауз, то в самом тихом её месте."""
     if final and len(pcm) < MAX_CUT:
         return len(pcm)
-    if len(pcm) < MIN_CUT:
-        return 0
     n = len(pcm) // FRAME
+    half = n // 2
     rms = np.sqrt((pcm[:n * FRAME].reshape(n, FRAME).astype(np.float32) ** 2).mean(axis=1))
     floor, loud = np.percentile(rms, (10, 90))
     quiet = rms < max(12.0, min(floor * 2, loud / 4))  # тише фона и заметно тише речи
@@ -307,13 +307,10 @@ def find_cut(pcm, final):
     best = 0
     for i, q in enumerate(quiet):
         run = run + 1 if q else 0
-        if run >= 10 and (i - run // 2) * FRAME >= MIN_CUT:  # пауза от 0,3 с
-            best = (i - run // 2) * FRAME
-    if best or len(pcm) < MAX_CUT:
-        return best
-    half = n // 2
-    smooth = np.convolve(rms, np.ones(5) / 5, "same")
-    return (half + int(smooth[half:].argmin())) * FRAME
+        if run >= 10 and i - run // 2 >= half:  # пауза от 0,3 с
+            best = i - run // 2
+    smooth = np.convolve(rms[half:], np.ones(5) / 5, "valid")
+    return (best or half + int(smooth.argmin()) + 2) * FRAME
 
 
 class LiveJob(QThread):
@@ -399,21 +396,22 @@ class LiveJob(QThread):
             time.sleep(0.2)
 
     def _loop(self, url, segments):
-        pos = 0
+        pos, due = 0, STEP
         with open(self.wav, "rb") as f:
             while not self._cancelled.is_set():
                 final = self._finish.is_set()  # проверяем до чтения, чтобы не потерять хвост
+                total = (f.seek(0, os.SEEK_END) - 44) // 2
+                self.lag.emit(max(0, total - pos) / RATE)
+                if not final and total < due and total - pos < 2 * STEP:
+                    self._finish.wait(0.3)
+                    continue
+                due = total + STEP
                 f.seek(44 + pos * 2)
                 raw = f.read(MAX_CUT * 2)
                 pcm = np.frombuffer(raw[:len(raw) // 2 * 2], np.int16)
-                total = (os.path.getsize(self.wav) - 44) // 2
-                self.lag.emit(max(0, total - pos) / RATE)
+                if not len(pcm):
+                    return
                 cut = find_cut(pcm, final)
-                if not cut:
-                    if final:
-                        return
-                    self._finish.wait(0.3)
-                    continue
                 chunk = pcm[:cut]
                 peak = int(np.abs(chunk.astype(np.int32)).max())
                 if peak > 60:  # не полная тишина
