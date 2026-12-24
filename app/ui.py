@@ -5,11 +5,11 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QStandardPaths, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QTextCursor
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget)
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView,
+    QLabel, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTabWidget,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import audio
 import devices
@@ -32,7 +32,12 @@ QPushButton#main:hover { background: #3f7df0; }
 QPushButton#main:disabled { background: #8a94a6; color: #e4e7ec; }
 QPushButton#main[danger="true"] { background: #cf3b3b; }
 QPushButton#main[danger="true"]:hover { background: #e04a4a; }
-QLabel#clock { font-size: 26pt; font-weight: 600; }
+QPushButton#rec { padding: 9px 20px; font-weight: 600; }
+QPushButton#rec[danger="true"] { background: #cf3b3b; color: white; border: none; border-radius: 6px; }
+QPushButton#rec[danger="true"]:hover { background: #e04a4a; }
+QLabel#clock { font-size: 15pt; font-weight: 600; }
+QLabel#section { font-size: 11pt; font-weight: 600; }
+QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
 QLabel#warn { color: #d9822b; }
 """
 
@@ -67,6 +72,32 @@ def fill(combo, rows, current):
         combo.addItem(title, value)
     combo.setCurrentIndex(max(0, combo.findData(current)))
     combo.blockSignals(False)
+
+
+def red_dot():
+    image = QPixmap(24, 24)
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor("#cf3b3b"))
+    painter.drawEllipse(3, 3, 18, 18)
+    painter.end()
+    return QIcon(image)
+
+
+class Note(QLabel):
+    """Подпись, которая не занимает места, пока пуста."""
+
+    def __init__(self, name=""):
+        super().__init__()
+        self.setObjectName(name)
+        self.setWordWrap(True)
+        self.hide()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setVisible(bool(text))
 
 
 class Bridge(QObject):
@@ -203,6 +234,7 @@ class Window(QWidget):
         self.closing = False
         self.drafts = {}                     # запись -> (черновик живого текста, {файл: содержимое})
         self.resume = False                  # чистовой прогон уступил место новой записи
+        self.sound_error, self.no_mic = "", False
         self.waits_for_model = None          # что запустить, когда скачается первая модель
 
         self.setWindowTitle(f"Speechbrew {paths.VERSION}")
@@ -216,11 +248,10 @@ class Window(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(10)
-        root.addLayout(self._settings_row())
         split = QSplitter()
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._files_tab(), "Queue")
-        self.tabs.addTab(self._record_tab(), "Record")
+        self.tabs.addTab(self._queue_tab(), "Queue")
+        self.tabs.addTab(self._settings_tab(), "Settings")
         split.addWidget(self.tabs)
         split.addWidget(self._text_panel())
         split.setSizes([430, 610])
@@ -242,37 +273,7 @@ class Window(QWidget):
 
     # ---------- построение окна ----------
 
-    def _settings_row(self):
-        row = QHBoxLayout()
-
-        def add(title, widget, stretch=0):
-            col = QVBoxLayout()
-            col.setSpacing(3)
-            col.addWidget(QLabel(title))
-            col.addWidget(widget)
-            row.addLayout(col, stretch)
-
-        self.model = QComboBox()
-        self.model.currentIndexChanged.connect(lambda: self.cfg.put("model", self.model.currentData() or ""))
-        add("Model", self.model, 3)
-        manage = QPushButton("Models…")
-        manage.clicked.connect(self.show_models)
-        add("", manage)
-        self.language = QComboBox()
-        fill(self.language, LANGUAGES, self.cfg["language"])
-        self.language.currentIndexChanged.connect(lambda: self.cfg.put("language", self.language.currentData()))
-        add("Speech language", self.language, 2)
-        self.device = QComboBox()
-        self.device.currentIndexChanged.connect(lambda: self.cfg.put("device", self.device.currentData()))
-        self.set_devices("Auto (looking for a GPU)")
-        add("Run on", self.device, 3)
-        self.accurate = QComboBox()
-        fill(self.accurate, [("Accurate", True), ("Fast", False)], self.cfg["accurate"])
-        self.accurate.currentIndexChanged.connect(lambda: self.cfg.put("accurate", self.accurate.currentData()))
-        add("Mode", self.accurate, 1)
-        return row
-
-    def _files_tab(self):
+    def _queue_tab(self):
         tab = QWidget()
         box = QVBoxLayout(tab)
         self.hint = QLabel("Drop video, audio or a whole folder here")
@@ -280,7 +281,7 @@ class Window(QWidget):
         self.hint.setMinimumHeight(44)
         box.addWidget(self.hint)
         self.queue = QTreeWidget()
-        self.queue.setHeaderLabels(["File", "Status"])
+        self.queue.setHeaderLabels(["Name", "Status"])
         self.queue.setRootIsDecorated(False)
         self.queue.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.queue.header().setStretchLastSection(False)
@@ -296,24 +297,13 @@ class Window(QWidget):
         self.bar.setTextVisible(False)
         self.bar.setMaximumHeight(8)
         box.addWidget(self.bar)
-        self.file_status = QLabel()
-        self.file_status.setWordWrap(True)
+        self.file_status = Note()
         box.addWidget(self.file_status)
-        self.skip = QCheckBox("Skip silence")
-        self.skip.setToolTip("Prevents made-up text in pauses. Turn it off if very quiet speech goes missing.")
-        self.skip.setChecked(self.cfg["skip_silence"])
-        self.skip.toggled.connect(lambda on: self.cfg.put("skip_silence", on))
-        box.addWidget(self.skip)
-        beside = QCheckBox("Save transcripts next to the files")
-        beside.setToolTip("When off, transcripts go to the transcriptions folder of the program. "
-                          "Existing files are never overwritten: a number is added to the new name.")
-        beside.setChecked(self.cfg["beside"])
-        beside.toggled.connect(lambda on: self.cfg.put("beside", on))
-        box.addWidget(beside)
         row = QHBoxLayout()
         add = QPushButton("Add…")
         add.clicked.connect(self.choose_files)
         self.remove = QPushButton("Remove")
+        self.remove.setToolTip("Removes the row from the queue. Files stay on the disk.")
         self.remove.clicked.connect(self.remove_files)
         self.go = QPushButton("Start")
         self.go.setObjectName("main")
@@ -323,71 +313,131 @@ class Window(QWidget):
         row.addStretch()
         row.addWidget(self.go)
         box.addLayout(row)
-        return tab
 
-    def _record_tab(self):
-        tab = QWidget()
-        box = QVBoxLayout(tab)
-        form = QFormLayout()
-        self.source = QComboBox()
-        fill(self.source, [("Microphone and computer audio", "both"), ("Microphone only", "mic"),
-                           ("Computer audio only", "desktop")], self.cfg["source"])
-        self.source.currentIndexChanged.connect(self.source_changed)
-        form.addRow("Source", self.source)
-        self.mic = QComboBox()
-        self.mic.currentIndexChanged.connect(lambda: self.cfg.put("mic", self.mic.currentData() or ""))
-        form.addRow("Microphone", self.mic)
-        self.speaker = QComboBox()
-        self.speaker.currentIndexChanged.connect(lambda: self.cfg.put("speaker", self.speaker.currentData() or ""))
-        form.addRow("Computer audio", self.speaker)
-        for c in (self.mic, self.speaker):
-            c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            c.setMinimumContentsLength(18)
-        box.addLayout(form)
-        self.rescan = QPushButton("Refresh devices")
-        self.rescan.clicked.connect(self.refresh_sound)
-        box.addWidget(self.rescan, 0, Qt.AlignRight)
-        self.live_on = QCheckBox("Show text while recording")
-        self.live_on.setToolTip("When off, the recording is transcribed in full after you stop.")
-        self.live_on.setChecked(self.cfg["live"])
-        self.live_on.toggled.connect(self.live_changed)
-        box.addWidget(self.live_on)
-        self.redo = QCheckBox("Redo the whole recording when it ends")
-        self.redo.setToolTip("Live text is cut at pauses, so sentences may break in two. After you stop, the whole "
-                             "recording is transcribed again and the clean text replaces the draft.")
-        self.redo.setChecked(self.cfg["redo"])
-        self.redo.setEnabled(self.cfg["live"])
-        self.redo.toggled.connect(lambda on: self.cfg.put("redo", on))
-        box.addWidget(self.redo)
-        box.addStretch()
+        line = QFrame()
+        line.setFrameShape(QFrame.HLine)
+        line.setFrameShadow(QFrame.Sunken)
+        box.addWidget(line)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self.rec = QPushButton()
+        self.rec.setObjectName("rec")
+        self.dot = red_dot()
+        self.rec.clicked.connect(self.toggle_record)
         self.clock = QLabel("0:00:00")
         self.clock.setObjectName("clock")
-        self.clock.setAlignment(Qt.AlignCenter)
-        box.addWidget(self.clock)
         self.meter = QProgressBar()
         self.meter.setRange(0, 100)
         self.meter.setTextVisible(False)
         self.meter.setMaximumHeight(8)
-        box.addWidget(self.meter)
-        self.record_status = QLabel()
-        self.record_status.setAlignment(Qt.AlignCenter)
-        self.record_status.setWordWrap(True)
+        row.addWidget(self.rec)
+        row.addWidget(self.clock)
+        row.addWidget(self.meter, 1)
+        box.addLayout(row)
+        self.record_source = QLabel()        # что именно пишется, чтобы не записать лекцию не оттуда
+        box.addWidget(self.record_source)
+        self.record_status = Note()
         box.addWidget(self.record_status)
-        self.record_warning = QLabel()
-        self.record_warning.setObjectName("warn")
-        self.record_warning.setAlignment(Qt.AlignCenter)
-        self.record_warning.setWordWrap(True)
+        self.record_warning = Note("warn")
         box.addWidget(self.record_warning)
-        box.addStretch()
-        self.rec = QPushButton("Start recording")
-        self.rec.setObjectName("main")
-        self.rec.clicked.connect(self.toggle_record)
-        box.addWidget(self.rec)
-        folder = QPushButton("Open recordings folder")
-        folder.clicked.connect(lambda: open_path(paths.RECORDINGS))
-        box.addWidget(folder)
-        self.source_changed()
         return tab
+
+    def _settings_tab(self):
+        tab = QWidget()
+        box = QVBoxLayout(tab)
+
+        def section(title):
+            if box.count():
+                box.addSpacing(12)
+            label = QLabel(title)
+            label.setObjectName("section")
+            box.addWidget(label)
+            form = QFormLayout()
+            box.addLayout(form)
+            return form
+
+        def add(form, title, field):
+            label = QLabel(title)
+            label.setMinimumWidth(110)       # поля в обоих разделах начинаются на одной линии
+            form.addRow(label, field)
+
+        def check(title, key, hint):
+            c = QCheckBox(title)
+            c.setToolTip(hint)
+            c.setChecked(self.cfg[key])
+            c.toggled.connect(lambda on: self.cfg.put(key, on))
+            box.addWidget(c)
+            return c
+
+        def narrow(combo):  # длинные названия устройств не растягивают окно
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(8)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            return combo
+
+        form = section("Recognition")
+        self.model = narrow(QComboBox())
+        self.model.currentIndexChanged.connect(lambda: self.cfg.put("model", self.model.currentData() or ""))
+        manage = QPushButton("Models…")
+        manage.clicked.connect(self.show_models)
+        row = QHBoxLayout()
+        row.addWidget(self.model, 1)
+        row.addWidget(manage)
+        add(form, "Model", row)
+        self.language = narrow(QComboBox())
+        fill(self.language, LANGUAGES, self.cfg["language"])
+        self.language.currentIndexChanged.connect(lambda: self.cfg.put("language", self.language.currentData()))
+        add(form, "Speech language", self.language)
+        self.device = narrow(QComboBox())
+        self.device.currentIndexChanged.connect(lambda: self.cfg.put("device", self.device.currentData()))
+        self.set_devices("Auto (looking for a GPU)")
+        add(form, "Run on", self.device)
+        self.accurate = narrow(QComboBox())
+        fill(self.accurate, [("Accurate", True), ("Fast", False)], self.cfg["accurate"])
+        self.accurate.currentIndexChanged.connect(lambda: self.cfg.put("accurate", self.accurate.currentData()))
+        add(form, "Mode", self.accurate)
+        self.skip = check("Skip silence", "skip_silence",
+                          "Prevents made-up text in pauses. Turn it off if very quiet speech goes missing.")
+        check("Save transcripts next to the files", "beside",
+              "When off, transcripts go to the transcriptions folder of the program. "
+              "Existing files are never overwritten: a number is added to the new name.")
+
+        form = section("Recording")
+        self.source = narrow(QComboBox())
+        fill(self.source, [("Microphone and computer audio", "both"), ("Microphone only", "mic"),
+                           ("Computer audio only", "desktop")], self.cfg["source"])
+        self.source.currentIndexChanged.connect(self.source_changed)
+        add(form, "Source", self.source)
+        self.mic = narrow(QComboBox())
+        self.mic.currentIndexChanged.connect(lambda: self.cfg.put("mic", self.mic.currentData() or ""))
+        add(form, "Microphone", self.mic)
+        self.speaker = narrow(QComboBox())
+        self.speaker.currentIndexChanged.connect(lambda: self.cfg.put("speaker", self.speaker.currentData() or ""))
+        add(form, "Computer audio", self.speaker)
+        self.live_on = check("Show text while recording", "live",
+                             "When off, the recording is transcribed in full after you stop.")
+        self.redo = check("Redo the whole recording when it ends", "redo",
+                          "Live text is cut at pauses, so sentences may break in two. After you stop, the whole "
+                          "recording is transcribed again and the clean text replaces the draft.")
+        self.redo.setEnabled(self.cfg["live"])
+        self.live_on.toggled.connect(self.redo.setEnabled)  # без живого текста запись и так распознаётся целиком
+        row = QHBoxLayout()
+        self.rescan = QPushButton("Refresh devices")
+        self.rescan.clicked.connect(self.refresh_sound)
+        folder = QPushButton("Open recordings")
+        folder.clicked.connect(lambda: open_path(paths.RECORDINGS))
+        row.addWidget(self.rescan)
+        row.addWidget(folder)
+        row.addStretch()
+        box.addLayout(row)
+        box.addStretch()
+        self.source_changed()
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(tab)
+        return scroll
 
     def _text_panel(self):
         panel = QWidget()
@@ -486,18 +536,22 @@ class Window(QWidget):
     def set_sound(self, mics, speakers, error):
         fill(self.mic, [("Default", "")] + [(n, i) for i, n in mics], self.cfg["mic"])
         fill(self.speaker, [("Default", "")] + [(n, i) for i, n in speakers], self.cfg["speaker"])
-        self.record_warning.setText(error or ("" if mics else "No microphone found"))
+        self.sound_error, self.no_mic = error, not mics
+        self.check_sound()
         self.refresh_buttons()
+
+    def check_sound(self):
+        if not self.recorder:
+            missing = self.no_mic and self.cfg["source"] != "desktop"
+            self.record_warning.setText(self.sound_error or ("No microphone found" if missing else ""))
 
     def source_changed(self):
         value = self.source.currentData()
         self.cfg.put("source", value)
         self.mic.setEnabled(value != "desktop")
         self.speaker.setEnabled(value != "mic")
-
-    def live_changed(self, on):
-        self.cfg.put("live", on)
-        self.redo.setEnabled(on)  # без живого текста запись и так распознаётся целиком
+        self.record_source.setText(self.source.currentText())
+        self.check_sound()
 
     def format_changed(self, fmt, on):
         chosen = set(self.cfg["formats"]) | {fmt} if on else set(self.cfg["formats"]) - {fmt}
@@ -512,7 +566,8 @@ class Window(QWidget):
         self._danger(self.go, bool(self.job))
         self.go.setEnabled(bool(self.job) or (waiting and not self.live and not self.probing))
         self.rec.setText("Stop recording" if self.recorder else
-                         "Don't wait, transcribe later" if self.live else "Start recording")
+                         "Don't wait, transcribe later" if self.live else "Record")
+        self.rec.setIcon(QIcon() if self.recorder or self.live else self.dot)
         self._danger(self.rec, bool(self.recorder))
         for w in (self.source, self.rescan, self.live_on):
             w.setEnabled(not self.recorder and not self.live)
@@ -853,6 +908,8 @@ class Window(QWidget):
         item.setText(1, text)
         item.setToolTip(1, message)
         self.file_status.setText(message)
+        if Path(source).parent == paths.RECORDINGS and not self.recorder and not self.live:
+            self.record_status.setText("")  # про чистовой прогон уже написано выше
         if not cancelled and not self.closing and not self.resume:
             self.next_file()
         self.refresh_buttons()
@@ -974,6 +1031,12 @@ class Window(QWidget):
                     self.queue_recording()
                     self.record_status.setText("Draft saved. Redoing the whole recording for a clean text")
                 else:
+                    item = self.add_files([self.record_path])
+                    item.setData(0, SAVED, str(files[0]))
+                    item.setData(1, Qt.UserRole, "done")
+                    item.setText(1, "Done")
+                    self.results[id(item)] = list(segments)
+                    self.queue.setCurrentItem(item)
                     self.record_status.setText(f"Saved: {self.told(files)}")
             except OSError as e:
                 self.record_warning.setText(f"Could not save the transcript: {e}")

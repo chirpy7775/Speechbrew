@@ -21,13 +21,13 @@ To update, close the program, download the regular archive and unpack it over th
 
 ## Files
 
-Drop video, audio or a folder into the window and click **Start**. You can also drop files onto `Speechbrew.exe` itself, and transcription starts right away. Transcripts are saved next to the source file under the same name. Existing files are never overwritten: the new one gets a number. If that folder is read-only, or **Save transcripts next to the files** is off, they go to `transcriptions`. Double-click a row in the queue to see the transcript in its folder, or right-click it to open the transcript or the source file.
+Choose the speech language in **Settings**. Drop video, audio or a folder into the window and click **Start**. You can also drop files onto `Speechbrew.exe` itself, and transcription starts right away. Transcripts are saved next to the source file under the same name. Existing files are never overwritten: the new one gets a number. If that folder is read-only, or **Save transcripts next to the files** is off, they go to `transcriptions`. Double-click a row in the queue to see the transcript in its folder, or right-click it to open the transcript or the source file.
 
 If you stop halfway, the text so far is saved as `<name> (incomplete)`. If a video has several audio tracks (OBS can record the microphone and computer sound separately), they are mixed, unless they are marked as different languages.
 
 ## Record
 
-Choose a source: microphone, computer audio, or both (handy for online classes). Audio is written to `recordings` as you go, so it survives a crash. If the computer cannot keep up with the speech, the text falls behind but nothing is lost.
+Press **Record** under the queue. The source is chosen in **Settings**: microphone, computer audio, or both (handy for online classes). Audio is written to `recordings` as you go, so it survives a crash. If the computer cannot keep up with the speech, the text falls behind but nothing is lost.
 
 If you plug in headphones during a recording and the device is set to `Default`, the program switches to them. It warns you when the microphone is silent, a device is disconnected or the disk is almost full.
 
@@ -41,7 +41,7 @@ Live text is cut at pauses, so sentences may break in two. With **Redo the whole
 | Large v3 Turbo | 574 MB | everyday use, best balance |
 | Large v3 | 1.1 GB | best quality, slow |
 
-Click **Models…** to download others. You can also put your own whisper.cpp `.bin` model into the `models` folder.
+Click **Models…** in **Settings** to download others. You can also put your own whisper.cpp `.bin` model into the `models` folder.
 
 ## Troubleshooting
 

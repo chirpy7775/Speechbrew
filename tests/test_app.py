@@ -241,6 +241,31 @@ class App(unittest.TestCase):
         self.assertIsNone(w.job)
         name = w.record_path.stem
         self.assertEqual(self.texts(), [f"{name}.srt", f"{name}.txt"])
+        row = w.queue.topLevelItem(0)
+        self.assertEqual((row.text(0), row.text(1), len(w.segments)), (f"{name}.wav", "Done", 2))
+        self.assertEqual(w.transcript(row).name, f"{name}.txt")
+        self.assertFalse(w.go.isEnabled())
+
+    def test_recording_does_not_need_another_tab(self):
+        w = self.window()
+        for widget in (w.queue, w.rec, w.go):
+            self.assertTrue(widget.isVisible())
+        w.source.setCurrentIndex(w.source.findData("mic"))
+        self.assertEqual(w.record_source.text(), "Microphone only")
+        name = self.dictate(w)
+        self.assertEqual(w.tabs.currentIndex(), 0)
+        self.assertEqual(w.queue.topLevelItem(0).text(0), f"{name}.wav")
+        self.assertIn("Redoing", w.record_status.text())
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertFalse(w.record_status.isVisible())
+
+    def test_missing_microphone_matters_only_when_it_is_used(self):
+        w = self.window()
+        w.set_sound([], [], "")
+        self.assertIn("No microphone", w.record_warning.text())
+        w.source.setCurrentIndex(w.source.findData("desktop"))
+        self.assertEqual(w.record_warning.text(), "")
 
     def test_live_waits_for_gpu(self):
         devices.find_gpus = lambda: time.sleep(1.5) or GPU
