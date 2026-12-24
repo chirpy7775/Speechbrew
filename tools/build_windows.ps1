@@ -2,7 +2,7 @@
 # Нужен только разработчику. Права администратора не нужны, в систему ничего не ставится.
 #   powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 [шаги]
 #   шаги: python llvm conda source models engine ffmpeg app   (без аргументов: все по очереди)
-#   release: отдельный шаг, упаковывает готовую папку в архив без личных данных
+#   release: отдельный шаг, упаковывает готовую папку в два архива без личных данных: обычный и с моделями
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Steps)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -156,9 +156,11 @@ function Step-app {
 function Step-release {
   # Только перечисленное: настройки, записи, тексты и свои модели в архив не попадают.
   $items = @('app','engine','licenses','runtime','LICENSE','README.md','README.ru.md','Speechbrew.exe',"models/$VadModel")
+  $name = Join-Path (Split-Path -Parent $Root) "Speechbrew-$Version-windows-x64"
+  $pack = @('-X','utf8','-B',"$Root\tools\pack.py",$Dist)
+  Run "$Dist\runtime\python\python.exe" ($pack + "$name.zip" + $items)
   $items += $Models.Keys | ForEach-Object { "models/$_" }
-  $zip = Join-Path (Split-Path -Parent $Root) "Speechbrew-$Version-windows-x64.zip"
-  Run "$Dist\runtime\python\python.exe" (@('-X','utf8','-B',"$Root\tools\pack.py",$Dist,$zip) + $items)
+  Run "$Dist\runtime\python\python.exe" ($pack + "$name-with-models.zip" + $items)
 }
 
 if (-not $Steps) { $Steps = 'python','llvm','conda','source','models','engine','ffmpeg','app' }

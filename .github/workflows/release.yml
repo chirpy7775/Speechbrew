@@ -88,7 +88,7 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $folder = Join-Path $env:RUNNER_TEMP 'Проверка архива'
-          $zip = (Get-ChildItem Speechbrew-*-windows-x64.zip).FullName
+          $zip = (Get-ChildItem Speechbrew-*-windows-x64-with-models.zip).FullName
           & Speechbrew\runtime\python\python.exe -X utf8 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $zip $folder
           if ($LASTEXITCODE) { exit 1 }
           $env:SPEECHBREW_BUILD = "$folder\Speechbrew"
@@ -111,6 +111,63 @@ jobs:
           $words = Get-Content $text -Raw -Encoding utf8
           $words
           if ($words -notmatch 'революции') { throw 'wrong transcript' }
+      - name: Update with the regular archive
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $parent = Join-Path $env:RUNNER_TEMP 'Проверка архива'
+          $home_ = "$parent\Speechbrew"
+          Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$home_\*" } | Stop-Process -Force
+          Start-Sleep 2
+          $zip = (Get-ChildItem Speechbrew-*-windows-x64.zip).FullName
+          $old = Get-ChildItem "$home_\models", "$home_\data\settings.json", "$home_\transcriptions" -File -Recurse | Get-FileHash
+          Set-Content "$home_\app\ui.py" 'raise SystemExit("old version")'
+          & Speechbrew\runtime\python\python.exe -X utf8 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); print([n for n in z.namelist() if '/models/' in n], '%.0f MB' % (sum(i.compress_size for i in z.infolist()) / 1e6)); z.extractall(sys.argv[2])" $zip $parent
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($f in $old) { if ((Get-FileHash $f.Path).Hash -ne $f.Hash) { throw "changed by the update: $($f.Path)" } }
+          Start-Process "$home_\Speechbrew.exe" -ArgumentList "`"$PWD\src\tests\speech_ru.mp3`""
+          $end = (Get-Date).AddMinutes(4)
+          do { Start-Sleep 2; $n = @(Get-ChildItem "$home_\transcriptions\*.txt").Count } until ($n -ge 2 -or (Get-Date) -gt $end)
+          Get-Content "$home_\data\log.txt" -ErrorAction SilentlyContinue
+          if ($n -lt 2) { throw 'the updated program does not work' }
+          "kept files: $($old.Count), transcripts: $n"
+          Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$home_\*" } | Stop-Process -Force
+      - name: First start without models
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $folder = Join-Path $env:RUNNER_TEMP 'Без моделей'
+          $zip = (Get-ChildItem Speechbrew-*-windows-x64.zip).FullName
+          & Speechbrew\runtime\python\python.exe -X utf8 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $zip $folder
+          if ($LASTEXITCODE) { exit 1 }
+          $env:SPEECHBREW_BUILD = "$folder\Speechbrew"
+          $python = "$folder\Speechbrew\runtime\python\python.exe"
+          & $python -X utf8 -B -s src\tests\test_download.py
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process "$folder\Speechbrew\Speechbrew.exe"
+          Start-Sleep 12
+          @'
+          import ctypes, sys
+          from PySide6.QtGui import QGuiApplication
+          app = QGuiApplication([])
+          app.primaryScreen().grabWindow(0).save("first-start.png")
+          user32, titles = ctypes.windll.user32, []
+          @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+          def see(window, _):
+              text = ctypes.create_unicode_buffer(200)
+              if user32.IsWindowVisible(ctypes.c_void_p(window)) and user32.GetWindowTextW(ctypes.c_void_p(window), text, 200):
+                  titles.append(text.value)
+              return True
+          user32.EnumWindows(see, None)
+          print(titles)
+          sys.exit(0 if "Models" in titles else "the Models window did not open")
+          '@ | Set-Content window.py
+          & $python -X utf8 -B window.py
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: first-start
+          path: first-start.png
+          retention-days: 3
 
       - name: Publish the release
         if: github.ref_type == 'tag'
@@ -119,9 +176,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $files = (Get-ChildItem Speechbrew-*-windows-x64.zip*).FullName
+          $files = (Get-ChildItem Speechbrew-*-windows-x64*.zip*).FullName
           if (-not ($files -match "Speechbrew-$($tag.TrimStart('v'))-windows")) { throw "tag $tag does not match VERSION" }
+          $title = "Speechbrew $($tag.TrimStart('v'))"
+          $notes = @(
+            '- **`windows-x64.zip`**: the regular program. On the first start it offers to download a model.'
+            '- **`windows-x64-with-models.zip`**: the same program with models inside, works without the internet right away.'
+            ''
+            'Unpack the whole archive and run `Speechbrew.exe`. Needs 64-bit Windows, nothing to install.'
+            ''
+            'To update, close the program and unpack the regular archive over the old folder. Your models, settings and transcripts stay.'
+          ) -join "`n"
           gh release view $tag *> $null
-          if ($LASTEXITCODE) { gh release create $tag --verify-tag --title "Speechbrew $($tag.TrimStart('v'))" --notes "Unpack the whole archive and run ``Speechbrew.exe``. Needs 64-bit Windows. Nothing to install, models are included." $files }
-          else { gh release upload $tag --clobber $files }
+          if ($LASTEXITCODE) { gh release create $tag --verify-tag --title $title --notes $notes $files }
+          else { gh release edit $tag --title $title --notes $notes && gh release upload $tag --clobber $files }
           exit $LASTEXITCODE

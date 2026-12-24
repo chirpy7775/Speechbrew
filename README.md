@@ -8,9 +8,16 @@ Turns video, audio, microphone and computer sound into text. Works offline, on t
 
 ## Start
 
+Releases have two archives:
+
+- `Speechbrew-<version>-windows-x64.zip`: the regular one, about 94 MB. On the first start the program offers to download a model, so it needs the internet once.
+- `Speechbrew-<version>-windows-x64-with-models.zip`: the same program with the Small and Large v3 Turbo models inside, about 858 MB. No internet needed.
+
 Unpack the whole archive and run `Speechbrew.exe`. Needs 64-bit Windows. Tested on Windows 11.
 
 Nothing to install. To move the program to another computer, copy the whole `Speechbrew` folder, models included.
+
+To update, close the program, download the regular archive and unpack it over the old `Speechbrew` folder, replacing files. Your models, settings, recordings and transcripts stay.
 
 ## Files
 
@@ -56,9 +63,9 @@ Tests need a built `Speechbrew` folder next to `Speechbrew-src`. Run each file i
 ..\Speechbrew\runtime\python\python.exe -B -s tests\test_audio.py
 ```
 
-To make a release, change `VERSION` in `app/paths.py`, build, then run `tools\build_windows.ps1 release`. The archive appears next to `Speechbrew-src` and contains no settings, recordings or transcripts. After changing library versions, run `tools/licenses.py` and update `licenses/README.md`.
+To make a release, change `VERSION` in `app/paths.py`, build, then run `tools\build_windows.ps1 release`. Two archives appear next to `Speechbrew-src`: the regular one and one with models. They contain no settings, recordings or transcripts. After changing library versions, run `tools/licenses.py` and update `licenses/README.md`.
 
-GitHub can do the same: push a tag `v<version>`, and the Release workflow builds the program, tests it and publishes the archive. Started by hand, it only builds and tests.
+GitHub can do the same: push a tag `v<version>`, and the Release workflow builds the program, tests it and publishes both archives. Started by hand, it only builds and tests.
 
 ## License
 
