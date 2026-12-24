@@ -12,6 +12,7 @@ DEFAULTS = {
     "formats": ["txt", "srt"],
     "timecodes": False,
     "live": True,
+    "beside": True,          # класть текст рядом с исходным файлом
     "source": "both",        # mic | desktop | both
     "mic": "",               # "" = устройство по умолчанию
     "speaker": "",

@@ -21,7 +21,7 @@ To update, close the program, download the regular archive and unpack it over th
 
 ## Files
 
-Drop video, audio or a folder into the window and click **Start**. You can also drop files onto `Speechbrew.exe` itself, and transcription starts right away. Transcripts are saved to `transcriptions`. Existing files are never overwritten.
+Drop video, audio or a folder into the window and click **Start**. You can also drop files onto `Speechbrew.exe` itself, and transcription starts right away. Transcripts are saved next to the source file under the same name. Existing files are never overwritten: the new one gets a number. If that folder is read-only, or **Save transcripts next to the files** is off, they go to `transcriptions`.
 
 If you stop halfway, the text so far is saved as `<name> (incomplete)`. If a video has several audio tracks (OBS can record the microphone and computer sound separately), they are mixed, unless they are marked as different languages.
 

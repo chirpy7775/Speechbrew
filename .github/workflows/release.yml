@@ -101,9 +101,11 @@ jobs:
           New-Item -ItemType Directory -Force "$home_\data" | Out-Null
           '{"model": "ggml-small-q5_1.bin"}' | Set-Content "$home_\data\settings.json"
           (Get-Item "$home_\Speechbrew.exe").VersionInfo | Format-List ProductName, ProductVersion
-          Start-Process "$home_\Speechbrew.exe" -ArgumentList "`"$PWD\src\tests\speech_ru.mp3`""
+          $lesson = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'Мои лекции')
+          Copy-Item src\tests\speech_ru.mp3 "$lesson\Лекция 1.mp3"
+          Start-Process "$home_\Speechbrew.exe" -ArgumentList "`"$lesson\Лекция 1.mp3`""
           $end = (Get-Date).AddMinutes(4)
-          do { Start-Sleep 2; $text = Get-ChildItem "$home_\transcriptions\*.txt" -ErrorAction SilentlyContinue }
+          do { Start-Sleep 2; $text = Get-ChildItem "$lesson\*.txt" }
           until ($text -or (Get-Date) -gt $end)
           Get-Process pythonw -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle
           Get-Content "$home_\data\log.txt" -ErrorAction SilentlyContinue
@@ -119,16 +121,20 @@ jobs:
           Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$home_\*" } | Stop-Process -Force
           Start-Sleep 2
           $zip = (Get-ChildItem Speechbrew-*-windows-x64.zip).FullName
-          $old = Get-ChildItem "$home_\models", "$home_\data\settings.json", "$home_\transcriptions" -File -Recurse | Get-FileHash
+          $lesson = Join-Path $env:RUNNER_TEMP 'Мои лекции'
+          Set-Content "$home_\transcriptions\old.txt" 'old transcript'
+          $old = Get-ChildItem "$home_\models", "$home_\data\settings.json", "$home_\transcriptions", $lesson -File -Recurse | Get-FileHash
           Set-Content "$home_\app\ui.py" 'raise SystemExit("old version")'
           & Speechbrew\runtime\python\python.exe -X utf8 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); print([n for n in z.namelist() if '/models/' in n], '%.0f MB' % (sum(i.compress_size for i in z.infolist()) / 1e6)); z.extractall(sys.argv[2])" $zip $parent
           if ($LASTEXITCODE) { exit 1 }
           foreach ($f in $old) { if ((Get-FileHash $f.Path).Hash -ne $f.Hash) { throw "changed by the update: $($f.Path)" } }
-          Start-Process "$home_\Speechbrew.exe" -ArgumentList "`"$PWD\src\tests\speech_ru.mp3`""
+          Start-Process "$home_\Speechbrew.exe" -ArgumentList "`"$lesson\Лекция 1.mp3`""
           $end = (Get-Date).AddMinutes(4)
-          do { Start-Sleep 2; $n = @(Get-ChildItem "$home_\transcriptions\*.txt").Count } until ($n -ge 2 -or (Get-Date) -gt $end)
+          do { Start-Sleep 2; $n = @(Get-ChildItem "$lesson\*.txt").Count } until ($n -ge 2 -or (Get-Date) -gt $end)
           Get-Content "$home_\data\log.txt" -ErrorAction SilentlyContinue
           if ($n -lt 2) { throw 'the updated program does not work' }
+          foreach ($f in $old) { if ((Get-FileHash $f.Path).Hash -ne $f.Hash) { throw "changed by the second run: $($f.Path)" } }
+          Get-ChildItem $lesson -Name
           "kept files: $($old.Count), transcripts: $n"
           Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$home_\*" } | Stop-Process -Force
       - name: First start without models

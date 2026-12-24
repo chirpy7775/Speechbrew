@@ -36,6 +36,9 @@ QLabel#warn { color: #d9822b; }
 """
 
 
+SAVED = Qt.UserRole + 1      # папка, куда лёг текст этой строки
+
+
 def open_path(path):
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
@@ -287,6 +290,12 @@ class Window(QWidget):
         self.skip.setChecked(self.cfg["skip_silence"])
         self.skip.toggled.connect(lambda on: self.cfg.put("skip_silence", on))
         box.addWidget(self.skip)
+        beside = QCheckBox("Save transcripts next to the files")
+        beside.setToolTip("When off, transcripts go to the transcriptions folder of the program. "
+                          "Existing files are never overwritten: a number is added to the new name.")
+        beside.setChecked(self.cfg["beside"])
+        beside.toggled.connect(lambda on: self.cfg.put("beside", on))
+        box.addWidget(beside)
         row = QHBoxLayout()
         add = QPushButton("Add…")
         add.clicked.connect(self.choose_files)
@@ -386,7 +395,7 @@ class Window(QWidget):
         copy = QPushButton("Copy")
         copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.text.toPlainText()))
         folder = QPushButton("Open transcripts")
-        folder.clicked.connect(lambda: open_path(paths.TRANSCRIPTS))
+        folder.clicked.connect(self.open_transcripts)
         row.addWidget(copy)
         row.addWidget(folder)
         box.addLayout(row)
@@ -547,24 +556,55 @@ class Window(QWidget):
         self.shown = item
         self.show_segments(self.results.setdefault(id(item), []), item.text(0))
 
-    def save(self, segments, name):
-        """Возвращает список сохранённых файлов."""
-        base = paths.unique(paths.TRANSCRIPTS / f"{name}.txt", ["." + f for f in export.FORMATS])
+    def beside(self, source):
+        """Папка исходного файла, если текст надо класть рядом с ним. Записей с микрофона это не касается."""
+        folder = Path(source).parent if source and self.cfg["beside"] else paths.RECORDINGS
+        return None if folder == paths.RECORDINGS else folder
+
+    def save(self, segments, name, source=None):
+        """Возвращает пути сохранённых файлов. Рядом с файлом писать нельзя (диск только для чтения,
+        флешку вынули) - кладём в transcriptions, чтобы текст не пропал."""
+        folder = self.beside(source)
+        if folder:
+            try:
+                return self._write(folder, segments, name)
+            except OSError:
+                pass
+        return self._write(paths.TRANSCRIPTS, segments, name)
+
+    def _write(self, folder, segments, name):
+        base = paths.unique(folder / f"{name}.txt", ["." + f for f in export.FORMATS])
         saved = []
-        for fmt in self.cfg["formats"] or ["txt"]:
-            path = base.with_name(f"{base.stem}.{fmt}")
-            path.write_text(export.FORMATS[fmt](segments), "utf-8-sig" if fmt == "txt" and paths.WINDOWS else "utf-8")
-            saved.append(path.name)
+        try:
+            for fmt in self.cfg["formats"] or ["txt"]:
+                path = base.with_name(f"{base.stem}.{fmt}")
+                # "x": только новый файл, чужой не затрётся, даже если появился секунду назад
+                with open(path, "x", encoding="utf-8-sig" if fmt == "txt" and paths.WINDOWS else "utf-8") as f:
+                    saved.append(path)
+                    f.write(export.FORMATS[fmt](segments))
+        except OSError:
+            for path in saved:  # не оставляем половину
+                path.unlink(missing_ok=True)
+            raise
         return saved
 
-    def save_partial(self, segments, name):
-        """Остановили на середине: уже распознанное не выбрасываем."""
-        if not segments:
-            return []
-        try:
-            return self.save(list(segments), f"{name} (incomplete)")
-        except OSError:
-            return []
+    def told(self, files, source=None):
+        names = ", ".join(f.name for f in files)
+        if files[0].parent != paths.TRANSCRIPTS:
+            return f"{names} next to the file"
+        return names + (" in the transcriptions folder, could not write next to the file" if self.beside(source) else "")
+
+    def save_partial(self, segments, name, source=None):
+        if segments:
+            try:
+                return self.save(list(segments), f"{name} (incomplete)", source)
+            except OSError:
+                pass
+        return []
+
+    def open_transcripts(self):
+        folder = self.shown.data(0, SAVED) if self.shown else None
+        open_path(Path(folder) if folder and Path(folder).is_dir() else paths.TRANSCRIPTS)
 
     # ---------- очередь файлов ----------
 
@@ -717,24 +757,27 @@ class Window(QWidget):
             return
         self.job.wait()
         partial = self.job.segments
+        source = self.item.data(0, Qt.UserRole)
         item, self.item, self.job = self.item, None, None
         if self.shown is item:
             self.tidy()
         self.bar.setValue(0)
         cancelled = segments is None
         if cancelled:
-            files = self.save_partial(partial, Path(item.data(0, Qt.UserRole)).stem)
-            state, text = "stopped", "Stopped"
-            message = f"Stopped. Text so far is saved: {', '.join(files)}" if files else "Stopped"
+            state, text, message = "stopped", "Stopped", "Stopped"
+            if files := self.save_partial(partial, Path(source).stem, source):
+                item.setData(0, SAVED, str(files[0].parent))
+                message = f"Stopped. Text so far is saved: {self.told(files, source)}"
         elif error:
             state, text, message = "error", "Error", error
         elif not segments:
             state, text, message = "done", "No speech", "No speech found. If it is quiet, turn off Skip silence."
         else:
             try:
-                files = self.save(segments, Path(item.data(0, Qt.UserRole)).stem)
+                files = self.save(segments, Path(source).stem, source)
+                item.setData(0, SAVED, str(files[0].parent))
                 state, text = "done", "Done"
-                message = f"Done in {export.clock(time.monotonic() - self.started)}. Saved: {', '.join(files)}"
+                message = f"Done in {export.clock(time.monotonic() - self.started)}. Saved: {self.told(files, source)}"
             except OSError as e:
                 state, text, message = "error", "Not saved", f"Could not save the transcript: {e}"
         item.setData(1, Qt.UserRole, state)
@@ -834,7 +877,7 @@ class Window(QWidget):
         elif segments:
             try:
                 files = self.save(segments, self.record_path.stem)
-                self.record_status.setText(f"Saved: {', '.join(files)}")
+                self.record_status.setText(f"Saved: {self.told(files)}")
             except OSError as e:
                 self.record_warning.setText(f"Could not save the transcript: {e}")
         else:
@@ -875,7 +918,8 @@ class Window(QWidget):
                 worker.wait(20000)
         if self.live:
             self.save_partial(self.live.segments, self.record_path.stem)
-        if self.job:
-            self.save_partial(self.job.segments, Path(self.item.data(0, Qt.UserRole)).stem)
+        source = self.item.data(0, Qt.UserRole) if self.job else None
+        if source:
+            self.save_partial(self.job.segments, Path(source).stem, source)
         keep_awake(False)
         event.accept()

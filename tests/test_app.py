@@ -68,9 +68,12 @@ class App(unittest.TestCase):
         QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
         FakeJob.made, FakeJob.hold = [], True
         (paths.MODELS / "ggml-small-q5_1.bin").write_bytes(b"x")
-        for folder in (paths.TRANSCRIPTS, paths.RECORDINGS):
+        self.lesson = HOME / "занятие"
+        self.lesson.mkdir(exist_ok=True)
+        for folder in (paths.TRANSCRIPTS, paths.RECORDINGS, self.lesson):
             for f in folder.iterdir():
                 f.unlink()
+        (paths.DATA / "settings.json").unlink(missing_ok=True)
 
     def tearDown(self):
         self.w.close()
@@ -84,8 +87,8 @@ class App(unittest.TestCase):
             self.assertTrue(until(lambda: not self.w.probing, 5))
         return self.w
 
-    def texts(self):
-        return sorted(p.name for p in paths.TRANSCRIPTS.iterdir())
+    def texts(self, folder=paths.TRANSCRIPTS):
+        return sorted(p.name for p in folder.iterdir())
 
     def test_closing_keeps_live_text(self):
         w = self.window()
@@ -99,14 +102,56 @@ class App(unittest.TestCase):
 
     def test_stopping_keeps_text_and_file_can_restart(self):
         w = self.window()
-        w.add_files([HOME / "lecture.mp3"], start=True)
+        w.add_files([self.lesson / "lecture.mp3"], start=True)
         self.assertTrue(until(lambda: len(w.segments) == 2, 5))
         w.toggle_queue()
         self.assertTrue(until(lambda: not w.job, 5))
-        self.assertEqual(self.texts(), ["lecture (incomplete).srt", "lecture (incomplete).txt"])
+        self.assertEqual(self.texts(self.lesson), ["lecture (incomplete).srt", "lecture (incomplete).txt"])
         FakeJob.hold = False
         w.toggle_queue()
-        self.assertTrue(until(lambda: "lecture.txt" in self.texts(), 5))
+        self.assertTrue(until(lambda: "lecture.txt" in self.texts(self.lesson), 5))
+
+    def transcribe(self, w, *files):
+        FakeJob.hold = False
+        w.add_files(files, start=True)
+        spin(100)
+        self.assertTrue(until(lambda: not w.job, 5))
+
+    def test_text_is_saved_next_to_the_file_and_nothing_is_overwritten(self):
+        video = self.lesson / "Лекция.mp4"
+        video.write_bytes(b"video")
+        (self.lesson / "Лекция.srt").write_text("чужие субтитры", "utf-8")
+        w = self.window()
+        self.transcribe(w, video)
+        self.transcribe(w, video)
+        self.assertEqual(self.texts(self.lesson), sorted([
+            "Лекция.mp4", "Лекция.srt", "Лекция (2).srt", "Лекция (2).txt", "Лекция (3).srt", "Лекция (3).txt"]))
+        self.assertEqual((self.lesson / "Лекция.srt").read_text("utf-8"), "чужие субтитры")
+        self.assertEqual(video.read_bytes(), b"video")
+        self.assertEqual(self.texts(), [])
+        self.assertIn("next to the file", w.file_status.text())
+
+    def test_option_off_uses_the_transcriptions_folder(self):
+        w = self.window()
+        w.cfg.put("beside", False)
+        self.transcribe(w, self.lesson / "a.mp4")
+        self.assertEqual((self.texts(), self.texts(self.lesson)), (["a.srt", "a.txt"], []))
+
+    def test_unwritable_folder_falls_back(self):
+        w = self.window()
+        self.transcribe(w, HOME / "вынутая флешка" / "a.mp4")
+        self.assertEqual(self.texts(), ["a.srt", "a.txt"])
+        self.assertIn("could not write next to the file", w.file_status.text())
+
+    def test_failed_save_leaves_no_half(self):
+        w = self.window()
+        srt, export.FORMATS["srt"] = export.FORMATS["srt"], lambda s: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            self.transcribe(w, self.lesson / "a.mp4")
+        finally:
+            export.FORMATS["srt"] = srt
+        self.assertEqual((self.texts(), self.texts(self.lesson)), ([], []))
+        self.assertIn("Could not save", w.file_status.text())
 
     def test_live_waits_for_gpu(self):
         devices.find_gpus = lambda: time.sleep(1.5) or GPU
@@ -118,7 +163,7 @@ class App(unittest.TestCase):
     def test_new_recording_goes_before_stopped_file(self):
         w = self.window()
         w.live_on.setChecked(False)
-        w.add_files([HOME / "old.mp3"], start=True)
+        w.add_files([self.lesson / "old.mp3"], start=True)
         until(lambda: w.job, 5)
         w.toggle_queue()
         until(lambda: not w.job, 5)
@@ -148,14 +193,14 @@ class App(unittest.TestCase):
     def test_all_formats_share_one_name(self):
         w = self.window()
         (paths.TRANSCRIPTS / "Лекция.txt").write_text("старое", "utf-8")
-        self.assertEqual(w.save([(0, 1, "а")], "Лекция"), ["Лекция (2).txt", "Лекция (2).srt"])
+        self.assertEqual([f.name for f in w.save([(0, 1, "а")], "Лекция")], ["Лекция (2).txt", "Лекция (2).srt"])
         self.assertEqual((paths.TRANSCRIPTS / "Лекция.txt").read_text("utf-8"), "старое")
 
     def test_first_start_offers_a_model(self):
         small = paths.MODELS / "ggml-small-q5_1.bin"
         small.unlink()
         w = self.window()
-        w.add_files([HOME / "lecture.mp3"], start=True)
+        w.add_files([self.lesson / "lecture.mp3"], start=True)
         self.assertTrue(w.models_dialog.isVisible())
         self.assertEqual(w.models_dialog.current(), ui.models.PREFERRED)
         self.assertTrue(w.models_dialog.get.isEnabled())
@@ -177,8 +222,8 @@ class App(unittest.TestCase):
     def test_each_row_shows_its_own_text(self):
         FakeJob.hold = False
         w = self.window()
-        w.add_files([HOME / "1.mp3", HOME / "2.mp3"], start=True)
-        self.assertTrue(until(lambda: len(self.texts()) == 4 and not w.job, 5))
+        w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"], start=True)
+        self.assertTrue(until(lambda: len(self.texts(self.lesson)) == 4 and not w.job, 5))
         w.queue.setCurrentItem(w.queue.topLevelItem(0))
         self.assertEqual((w.title.text(), len(w.segments)), ("1.mp3", 2))
 
