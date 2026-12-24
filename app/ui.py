@@ -1,4 +1,5 @@
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -7,7 +8,7 @@ from PySide6.QtCore import QEvent, QObject, QStandardPaths, Qt, QTimer, QUrl, Si
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget, QTreeWidget,
+    QLabel, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import audio
@@ -36,11 +37,19 @@ QLabel#warn { color: #d9822b; }
 """
 
 
-SAVED = Qt.UserRole + 1      # папка, куда лёг текст этой строки
+SAVED = Qt.UserRole + 1      # файл с текстом этой строки
 
 
 def open_path(path):
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def show_in_folder(path):
+    """Открывает папку и выделяет в ней файл."""
+    if paths.WINDOWS:
+        subprocess.Popen(f'explorer.exe /select,"{Path(path)}"')
+    else:
+        open_path(Path(path).parent)
 
 
 def keep_awake(on):
@@ -278,6 +287,9 @@ class Window(QWidget):
         self.queue.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.queue.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.queue.currentItemChanged.connect(lambda item, _: item and self.show_item(item))
+        self.queue.itemDoubleClicked.connect(lambda item, _: self.show_row(item))
+        self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.queue.customContextMenuRequested.connect(self.open_row_menu)
         box.addWidget(self.queue, 1)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -620,8 +632,39 @@ class Window(QWidget):
         return []
 
     def open_transcripts(self):
-        folder = self.shown.data(0, SAVED) if self.shown else None
-        open_path(Path(folder) if folder and Path(folder).is_dir() else paths.TRANSCRIPTS)
+        text = self.transcript(self.shown) if self.shown else None
+        open_path(text.parent if text else paths.TRANSCRIPTS)
+
+    def transcript(self, item):
+        """Файл с текстом этой строки: готовый или, пока идёт чистовой прогон, черновик."""
+        draft = self.drafts.get(item.data(0, Qt.UserRole))
+        files = [Path(item.data(0, SAVED))] if item.data(0, SAVED) else []
+        return next((f for f in files + list(draft[1] if draft else []) if f.is_file()), None)
+
+    def show_row(self, item):
+        source = Path(item.data(0, Qt.UserRole))
+        if path := self.transcript(item) or (source if source.is_file() else None):
+            show_in_folder(path)
+
+    def row_menu(self, item):
+        text, source = self.transcript(item), Path(item.data(0, Qt.UserRole))
+        menu = QMenu(self)
+
+        def add(title, path, act):
+            action = menu.addAction(title, lambda: act(path))
+            action.setEnabled(bool(path) and path.is_file())
+        add("Open transcript", text, open_path)
+        add("Open file", source, open_path)
+        menu.addSeparator()
+        add("Show transcript in folder", text, show_in_folder)
+        add("Show file in folder", source, show_in_folder)
+        return menu
+
+    def open_row_menu(self, point):
+        if item := self.queue.itemAt(point):
+            menu = self.row_menu(item)
+            menu.exec(self.queue.viewport().mapToGlobal(point))
+            menu.deleteLater()
 
     # ---------- очередь файлов ----------
 
@@ -788,7 +831,7 @@ class Window(QWidget):
             elif source in self.drafts:  # черновик полнее, чем недоделанный чистовик
                 message = "Stopped. The draft text is kept"
             elif files := self.save_partial(partial, Path(source).stem, source):
-                item.setData(0, SAVED, str(files[0].parent))
+                item.setData(0, SAVED, str(files[0]))
                 message = f"Stopped. Text so far is saved: {self.told(files, source)}"
         elif error:
             state, text, message = "error", "Error", error
@@ -797,7 +840,7 @@ class Window(QWidget):
         else:
             try:
                 files = self.save(segments, Path(source).stem, source)
-                item.setData(0, SAVED, str(files[0].parent))
+                item.setData(0, SAVED, str(files[0]))
                 if source in self.drafts:
                     self.drop_draft(source)
                     if self.shown is item:

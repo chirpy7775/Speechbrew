@@ -131,6 +131,31 @@ class App(unittest.TestCase):
         self.assertEqual(self.texts(), [])
         self.assertIn("next to the file", w.file_status.text())
 
+    def test_row_opens_its_transcript_and_file(self):
+        video = self.lesson / "Лекция.mp4"
+        video.write_bytes(b"video")
+        w = self.window()
+        w.add_files([video])
+        row, opened, saved = w.queue.topLevelItem(0), [], (ui.open_path, ui.show_in_folder)
+        ui.open_path = lambda p: opened.append(("open", p.name))
+        ui.show_in_folder = lambda p: opened.append(("show", p.name))
+        actions = lambda: [a for a in w.row_menu(row).actions() if not a.isSeparator()]
+        try:
+            self.assertEqual([a.isEnabled() for a in actions()], [False, True, False, True])  # текста ещё нет
+            w.show_row(row)
+            FakeJob.hold = False
+            w.next_file()
+            spin(100)
+            self.assertTrue(until(lambda: not w.job, 5))
+            w.queue.itemDoubleClicked.emit(row, 0)
+            for a in actions():
+                self.assertTrue(a.isEnabled())
+                a.trigger()
+        finally:
+            ui.open_path, ui.show_in_folder = saved
+        self.assertEqual(opened, [("show", "Лекция.mp4"), ("show", "Лекция.txt"), ("open", "Лекция.txt"),
+                                  ("open", "Лекция.mp4"), ("show", "Лекция.txt"), ("show", "Лекция.mp4")])
+
     def test_option_off_uses_the_transcriptions_folder(self):
         w = self.window()
         w.cfg.put("beside", False)
@@ -166,11 +191,13 @@ class App(unittest.TestCase):
         name = self.dictate(w)
         self.assertEqual(self.texts(), [f"{name} (draft).srt", f"{name} (draft).txt"])
         self.assertIn("(draft)", w.title.text())
+        self.assertEqual(w.transcript(w.item).name, f"{name} (draft).txt")
         self.assertIn("Первая", w.text.toPlainText())
         FakeJob.hold = False
         self.assertTrue(until(lambda: not w.job, 5))
         self.assertEqual(self.texts(), [f"{name}.srt", f"{name}.txt"])
         self.assertNotIn("(draft)", w.title.text())
+        self.assertEqual(w.transcript(w.shown).name, f"{name}.txt")
         self.assertEqual(len(w.segments), 2)
 
     def test_stopped_or_edited_draft_is_kept(self):
