@@ -22,6 +22,9 @@ import window
 GPU = [{"index": 0, "name": "Test GPU", "discrete": True}]
 
 
+HEARD = (0, 1, "Первая фраза."), (1, 2, "Вторая фраза.")
+
+
 class FakeRecorder(QThread):
     level, elapsed, warning, done = Signal(float), Signal(float), Signal(str), Signal(str)
 
@@ -45,12 +48,13 @@ class FakeJob(QThread):
     """Стоит вместо FileJob и LiveJob: выдаёт две фразы и ждёт."""
     segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
     lag, done = Signal(float), Signal(object, str)
-    made, hold, silent = [], True, False  # silent: чистовой прогон ничего не выдаёт сам
-    heard = (0, 1, "Первая фраза."), (1, 2, "Вторая фраза.")
+    made, hold = [], True
+    heard, clean = HEARD, None  # что услышит первый прогон и все следующие (None - то же самое)
 
     def __init__(self, source, cfg, gpus, parent):
         super().__init__(parent)
         self.source, self.gpus, self.segments, self.end = Path(source), gpus, [], None
+        self.words = FakeJob.heard if FakeJob.clean is None or not FakeJob.made else FakeJob.clean
         FakeJob.made.append(self)
 
     def cancel(self):
@@ -60,8 +64,7 @@ class FakeJob(QThread):
         self.end = "finish"
 
     def run(self):
-        for seg in () if FakeJob.silent and self is not FakeJob.made[0] else \
-                self.heard:
+        for seg in self.words:
             self.segments.append(seg)
             self.segment.emit(seg)
         while FakeJob.hold and not self.end:
@@ -75,7 +78,7 @@ class App(unittest.TestCase):
         audio.Recorder, file_job.FileJob, live_job.LiveJob = FakeRecorder, FakeJob, FakeJob
         devices.find_gpus = lambda: GPU
         QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
-        FakeJob.made, FakeJob.hold, FakeJob.silent = [], True, False
+        FakeJob.made, FakeJob.hold, FakeJob.heard, FakeJob.clean = [], True, HEARD, None
         (paths.MODELS / "ggml-small-q5_1.bin").write_bytes(b"x")
         self.lesson = HOME / "занятие"
         self.lesson.mkdir(exist_ok=True)
@@ -213,22 +216,21 @@ class App(unittest.TestCase):
     def test_poor_clean_text_does_not_replace_the_draft(self):
         for found, status in (((), "Draft only"), (((0, 1, "Да."),), "Done")):
             with self.subTest(status):
-                heard, w = FakeJob.heard, self.window()
+                FakeJob.made, FakeJob.hold, FakeJob.clean = [], True, found
+                w = self.window()
                 name = self.dictate(w)
-                w.job.segments[:] = found  # чистовой прогон нашёл меньше, чем живой текст
                 FakeJob.hold = False
                 self.assertTrue(until(lambda: not w.job, 5))
                 draft, clean = [f"{name} (draft).srt", f"{name} (draft).txt"], [f"{name}.srt", f"{name}.txt"]
                 self.assertEqual(self.texts(), draft + (clean if found else []))
                 self.assertEqual(w.queue.topLevelItem(0).text(1), status)
                 self.assertIn("draft", w.file_status.text().lower())
-                FakeJob.heard, FakeJob.hold = heard, True
                 w.close()
                 for f in (*paths.TRANSCRIPTS.iterdir(), *paths.RECORDINGS.iterdir()):
                     f.unlink()
 
     def test_clean_text_is_shown_while_it_is_made(self):
-        FakeJob.silent = True
+        FakeJob.clean = ()
         w = self.window()
         name = self.dictate(w)
         self.assertEqual(w.panel.title.text(), f"{name}.wav (draft)")
@@ -375,7 +377,7 @@ class App(unittest.TestCase):
                     name = w.recording.path.stem
                     w.toggle_record()
                     self.assertTrue(until(lambda: w.job, 5))
-                w.saver.save, FakeJob.heard, FakeJob.hold = save, heard, False
+                w.saver.save, FakeJob.hold = save, False
                 if "draft" in trouble:
                     self.assertIn("Первая", w.panel.text.toPlainText())  # живой текст виден, хоть и не сохранён
                     self.assertTrue(until(lambda: not w.job, 5))
@@ -383,15 +385,30 @@ class App(unittest.TestCase):
                 else:
                     self.assertTrue(until(lambda: not w.job, 5))
                     self.assertEqual([r.text(1) for r in w.queue.rows("done")], ["No speech"])
-                FakeJob.hold = True
+                FakeJob.heard, FakeJob.hold = heard, True
                 w.close()
 
+    def test_text_survives_a_failed_engine(self):
+        w = self.window()
+        w.add_files([self.lesson / "1.mp3"], start=True)
+        self.assertTrue(until(lambda: len(w.panel.segments) == 2, 5))
+        w.job.done.disconnect(w.file_done)
+        w.job.end = "finish"
+        w.file_done([], "The engine stopped with an error (code 5).")
+        self.assertEqual(self.texts(self.lesson), ["1 (incomplete).srt", "1 (incomplete).txt"])
+        self.assertEqual(w.queue.topLevelItem(0).text(1), "Error")
+        self.assertIn("code 5). Text so far is saved: 1 (incomplete).txt", w.file_status.text())
+
     def test_unsaved_draft_is_saved_on_exit(self):
+        FakeJob.clean = ()  # и чистовой прогон ничего не найдёт
         w = self.window()
         save, w.saver.save = w.saver.save, lambda *a: (_ for _ in ()).throw(OSError("disk full"))
         with self.assertLogs("window"):
             name = self.dictate(w)
         w.saver.save = save
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertEqual((w.queue.topLevelItem(0).text(1), self.texts()), ("Draft only", []))
         w.close()
         self.assertEqual(self.texts(), [f"{name} (incomplete).srt", f"{name} (incomplete).txt"])
 

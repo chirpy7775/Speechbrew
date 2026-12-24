@@ -391,14 +391,9 @@ class Window(QWidget):
         if segments is None:
             if stopping == "wait":
                 return "wait", "Waiting", "Will continue after the recording"
-            if row.draft:  # черновик полнее, чем недоделанный чистовик
-                return "stopped", "Stopped", "Stopped. The draft text is kept"
-            if files := self.saver.save_partial(partial, name, row.path):
-                row.saved = files[0]
-                return "stopped", "Stopped", f"Stopped. Text so far is saved: {self.saver.told(files, row.path)}"
-            return "stopped", "Stopped", "Stopped"
+            return "stopped", "Stopped", f"Stopped. {self.keep_partial(row, partial)}".strip()
         if error:
-            return "error", "Error", error
+            return "error", "Error", f"{error} {self.keep_partial(row, partial)}".strip()
         if not segments and row.draft:
             return "done", "Draft only", "No speech found in the whole recording. The draft text is kept"
         if not segments:
@@ -408,10 +403,21 @@ class Window(QWidget):
         message = f"Done in {self.progress.spent()}. Saved: {self.saver.told(files, row.path)}"
         if row.draft and row.draft.much_longer_than(segments):
             message += ". The draft has more text, so it is kept too"
+            if not row.draft.files:
+                self.saver.save_partial(row.draft.segments, name)
         elif row.draft:
             row.draft.discard()
         row.draft = None
         return "done", "Done", message
+
+    def keep_partial(self, row, partial):
+        """Файл распознан не до конца. Возвращает, что стало с текстом."""
+        if row.draft:  # черновик полнее, чем недоделанный чистовик
+            return "The draft text is kept"
+        if files := self.saver.save_partial(partial, row.path.stem, row.path):
+            row.saved = files[0]
+            return f"Text so far is saved: {self.saver.told(files, row.path)}"
+        return ""
 
     # ---------- запись ----------
 
@@ -597,7 +603,7 @@ class Window(QWidget):
             self.saver.save_partial(self.live.segments if self.live else self.recording.segments, self.recording.path.stem)
         if self.job and not self.item.draft:
             self.saver.save_partial(self.job.segments, self.item.path.stem, self.item.path)
-        for row in self.queue.rows("run", "wait", "stopped", "new", "error"):
+        for row in self.queue.rows("run", "wait", "stopped", "new", "error", "done"):
             if row.draft and not row.draft.files:  # черновик не удалось сохранить сразу
                 self.saver.save_partial(row.draft.segments, row.path.stem)
         keep_awake(False)
