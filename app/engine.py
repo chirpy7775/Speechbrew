@@ -1,8 +1,10 @@
 """Запуск whisper.cpp: whisper-cli для файлов, whisper-server для текста на лету."""
 import io
 import json
+import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -24,8 +26,15 @@ CREDITS = re.compile(r"dimatorzok|^\W*(редактор субтитров|су�
 SEGMENT = re.compile(r"^\[(\d+):(\d+):(\d+)\.(\d+) --> (\d+):(\d+):(\d+)\.(\d+)\]\s*(.*)$")
 
 
+log = logging.getLogger("engine")
+
+
 class Failure(Exception):
     pass
+
+
+class BadModel(Failure):
+    """Модели нет или её файл испорчен. Видеокарта ни при чём, повторять на процессоре незачем."""
 
 
 class Cancelled(Exception):
@@ -119,7 +128,7 @@ def pick_gpu(device, gpus):
 def common_args(cfg, gpu):
     model = paths.MODELS / cfg["model"]
     if not cfg["model"] or not model.exists():
-        raise Failure("Model not found. Open Models and download one.")
+        raise BadModel("Model not found. Open Models and download one.")
     beam = "5" if cfg["accurate"] else "1"
     args = ["-m", paths.rel(model), "-l", cfg["language"], "-t", cfg["threads"] or auto_threads(),
             "-bs", beam, "-bo", beam, "-mc", "0",
@@ -130,18 +139,37 @@ def common_args(cfg, gpu):
     return args
 
 
-def explain(code, log):
-    text = "\n".join(log[-40:]).lower()
+def explain(code, lines, gpu):
+    """Ошибка для пользователя по выводу упавшего движка. Сам вывод остаётся в журнале."""
+    tail = "\n".join(lines[-40:])
+    log.error("whisper stopped with code %s on %s\n%s", code, "the CPU" if gpu is None else f"GPU {gpu}", tail)
+    text = tail.lower()
+    if "bad magic" in text or "tensors loaded from model file" in text:
+        return BadModel("The model file is damaged. Open Models, delete it and download it again.")
     if code in (-9, 137) or "bad_alloc" in text or "failed to allocate" in text or "out of memory" in text:
-        return "Out of memory. Choose a smaller model."
+        return Failure("Out of memory. Choose a smaller model.")
     if "failed to initialize whisper context" in text:
-        return "The model failed to load: the file is damaged or there is not enough memory."
-    tail = next((l for l in reversed(log) if l.strip()), "")
-    return f"The engine stopped with an error (code {code}). {tail}".strip()
+        return Failure("The model failed to load. There may be not enough memory.")
+    last = next((line for line in reversed(lines) if line.strip()), "")
+    return Failure(f"The engine stopped with an error (code {code}). {last}".strip())
+
+
+def gpu_then_cpu(work, gpu, on_switch):
+    """Если видеокарта подвела, повторяет работу на процессоре."""
+    try:
+        return work(gpu)
+    except BadModel:
+        raise
+    except Failure:
+        if gpu is None:
+            raise
+    on_switch()
+    return work(None)
 
 
 # ---------- файлы ----------
 
+DURATION = re.compile(r"^\s*Duration: (\d+):(\d+):(\d+)", re.M)
 AUDIO_TRACK = re.compile(r"^\s*Stream #\d+:\d+(?:\[\w+\])?(?:\((\w+)\))?: Audio:", re.M)
 
 
@@ -154,6 +182,15 @@ def mix_args(info):
     chain = "".join(f"[0:a:{i}]aresample={RATE}:async=1:first_pts=0[a{i}];" for i in range(len(tracks)))
     inputs = "".join(f"[a{i}]" for i in range(len(tracks)))
     return ["-filter_complex", f"{chain}{inputs}amix=inputs={len(tracks)}:duration=longest[mix]", "-map", "[mix]"]
+
+
+def check_space(info, folder):
+    """Извлечённый звук занимает 115 МБ в час. Лучше сказать заранее, чем упасть на середине."""
+    if m := DURATION.search(info):
+        need = (int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3])) * RATE * 2 + 50_000_000
+        free = shutil.disk_usage(folder).free
+        if free < need:
+            raise Failure(f"Not enough disk space: {need // 1_000_000} MB needed, {free // 1_000_000} MB free.")
 
 
 class FileJob(QThread):
@@ -187,19 +224,13 @@ class FileJob(QThread):
         try:
             self.status.emit("Extracting audio")
             duration = self._extract(wav)
-            gpu = pick_gpu(self.cfg["device"], self.gpus)
-            try:
-                result = self._whisper(wav, duration, gpu)
-            except Failure:
-                if gpu is None:
-                    raise
-                self.restarted.emit()
-                self.status.emit("The GPU failed, switching to the CPU")
-                result = self._whisper(wav, duration, None)
+            result = gpu_then_cpu(lambda gpu: self._whisper(wav, duration, gpu),
+                                  pick_gpu(self.cfg["device"], self.gpus), self._switched_to_cpu)
             self.done.emit(result, "")
         except Cancelled:
             self.done.emit(None, "")
         except Exception as e:  # иначе окно навсегда останется в состоянии «идёт»
+            log.exception("could not transcribe %s", self.source)
             self.done.emit([], str(e) or type(e).__name__)
         finally:
             try:
@@ -207,12 +238,17 @@ class FileJob(QThread):
             except OSError:
                 pass
 
+    def _switched_to_cpu(self):
+        self.restarted.emit()
+        self.status.emit("The GPU failed, switching to the CPU")
+
     def _extract(self, wav):
         ffmpeg = paths.FFMPEG
         info = self._start([ffmpeg, "-nostdin", "-hide_banner", "-i", self.source],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE).communicate()[1]
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE).communicate()[1].decode("utf-8", "replace")
+        check_space(info, wav.parent)
         p = self._start([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", self.source,
-                         *mix_args(info.decode("utf-8", "replace")), "-vn", "-sn", "-dn", "-ac", "1", "-ar", RATE, "-c:a", "pcm_s16le",
+                         *mix_args(info), "-vn", "-sn", "-dn", "-ac", "1", "-ar", RATE, "-c:a", "pcm_s16le",
                          "-fflags", "+bitexact", "-flags", "+bitexact", "-map_metadata", "-1", wav],
                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         err = p.communicate()[1].decode("utf-8", "replace").strip()
@@ -232,7 +268,7 @@ class FileJob(QThread):
         self.status.emit("Loading model")
         p = self._start([paths.WHISPER_CLI, *common_args(self.cfg, gpu), "-pp", "-f", paths.rel(wav)],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        log = []
+        lines = []
 
         def read_log():
             for raw in p.stderr:
@@ -240,8 +276,8 @@ class FileJob(QThread):
                 if m := re.search(r"progress =\s*(\d+)%", line):
                     self.progress.emit(int(m[1]) / 100)
                 else:
-                    log.append(line)
-                    del log[:-200]
+                    lines.append(line)
+                    del lines[:-200]
             p.stderr.close()
         reader = threading.Thread(target=read_log, daemon=True)
         reader.start()
@@ -267,7 +303,7 @@ class FileJob(QThread):
         if self._cancelled:
             raise Cancelled
         if code:
-            raise Failure(explain(code, log))
+            raise explain(code, lines, gpu)
         return segments
 
 
@@ -341,13 +377,8 @@ class LiveJob(QThread):
         segments = self.segments
         try:
             self.status.emit("Loading model")
-            gpu = pick_gpu(self.cfg["device"], self.gpus)
-            try:
-                url = self._serve(gpu)
-            except Failure:
-                if gpu is None:
-                    raise
-                url = self._serve(None)
+            url = gpu_then_cpu(self._serve, pick_gpu(self.cfg["device"], self.gpus),
+                               lambda: self.status.emit("The GPU failed, switching to the CPU"))
             self.status.emit("Listening")
             self._loop(url, segments)
             self.done.emit(segments, "")
@@ -357,6 +388,7 @@ class LiveJob(QThread):
             if self._cancelled.is_set():
                 self.done.emit(None, "")
             else:
+                log.exception("live text stopped")
                 self.done.emit(segments, str(e) or "Transcription was interrupted")
         finally:
             kill(self._proc)
@@ -365,7 +397,7 @@ class LiveJob(QThread):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        log = []
+        lines = []
         if self._cancelled.is_set():
             raise Cancelled
         p = self._proc = spawn([paths.WHISPER_SERVER, *common_args(self.cfg, gpu), "-nlp",
@@ -374,8 +406,8 @@ class LiveJob(QThread):
 
         def read_log():
             for raw in p.stderr:
-                log.append(raw.decode("utf-8", "replace").rstrip())
-                del log[:-200]
+                lines.append(raw.decode("utf-8", "replace").rstrip())
+                del lines[:-200]
             p.stderr.close()
         reader = threading.Thread(target=read_log, daemon=True)
         reader.start()
@@ -386,7 +418,7 @@ class LiveJob(QThread):
                 raise Cancelled
             if p.poll() is not None:
                 reader.join(2)
-                raise Failure(explain(p.returncode, log))
+                raise explain(p.returncode, lines, gpu)
             try:
                 with self._http.open(url + "/health", timeout=2) as r:
                     if r.status == 200:

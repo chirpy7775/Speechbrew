@@ -1,6 +1,7 @@
 import re
 import time
 import unittest
+from types import SimpleNamespace
 
 import common
 from common import HOME, audio, np, paths, spin, until
@@ -436,6 +437,35 @@ class Pure(unittest.TestCase):
         self.assertEqual(engine.mix_args(line.format(1, "")), [])
         self.assertIn("amix=inputs=2", engine.mix_args(line.format(1, "") + line.format("2[0x3]", "(und)"))[1])
         self.assertEqual(engine.mix_args(line.format(1, "(rus)") + line.format(2, "(eng)")), [])
+
+    def test_damaged_model_does_not_blame_the_gpu(self):
+        def fail(line):
+            asked = []
+
+            def work(gpu):
+                asked.append(gpu)
+                raise engine.explain(3, [line, "error: failed to initialize whisper context"], gpu)
+            with self.assertRaises(engine.Failure) as e, self.assertLogs("engine") as logged:
+                engine.gpu_then_cpu(work, 0, lambda: asked.append("switch"))
+            self.assertIn(line, logged.output[0])
+            return asked, str(e.exception)
+        for line in ("whisper_model_load: invalid model data (bad magic)",
+                     "whisper_model_load: ERROR not all tensors loaded from model file - expected 479, got 216"):
+            asked, message = fail(line)
+            self.assertEqual(asked, [0])
+            self.assertIn("damaged", message)
+        self.assertEqual(fail("vk::Queue::submit: ErrorDeviceLost")[0], [0, "switch", None])
+
+    def test_no_space_for_audio(self):
+        info = "  Duration: 02:30:00.50, start: 0.000000, bitrate: 128 kb/s"
+        real, engine.shutil.disk_usage = engine.shutil.disk_usage, lambda p: SimpleNamespace(free=300_000_000)
+        try:
+            with self.assertRaisesRegex(engine.Failure, "338 MB needed, 300 MB free"):
+                engine.check_space(info, HOME)
+            engine.check_space(info.replace("02:30", "01:30"), HOME)
+            engine.check_space("  Duration: N/A, bitrate: N/A", HOME)
+        finally:
+            engine.shutil.disk_usage = real
 
     def test_made_up_credits(self):
         for text, fake in (("Субтитры сделал DimaTorzok", True), ("Сделаем субтитры к лекции", False)):

@@ -93,6 +93,17 @@ class Engine(unittest.TestCase):
         self.check(out[0][0])
         self.assertLessEqual(max(len(s[2]) for s in out[0][0]), engine.CUE + 5)
 
+    def test_damaged_model(self):
+        (paths.MODELS / "cut.bin").write_bytes((paths.MODELS / MODEL).read_bytes()[:50_000_000])
+        switched = []
+        for job in (engine.FileJob(SPEECH, {**self.cfg, "model": "cut.bin"}, self.gpus),
+                    engine.LiveJob(SPEECH, {**self.cfg, "model": "cut.bin"}, self.gpus)):
+            job.status.connect(switched.append, Qt.DirectConnection)
+            out = self.run_job(job)
+            job.wait(60000)
+            self.assertIn("The model file is damaged", out[0][1])
+        self.assertFalse([s for s in switched if "GPU" in s])
+
     def test_broken_file(self):
         bad = HOME / "bad.mp3"
         bad.write_bytes(b"garbage" * 500)
