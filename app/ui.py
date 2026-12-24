@@ -210,7 +210,7 @@ class Window(QWidget):
         root.addLayout(self._settings_row())
         split = QSplitter()
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._files_tab(), "Files")
+        self.tabs.addTab(self._files_tab(), "Queue")
         self.tabs.addTab(self._record_tab(), "Record")
         split.addWidget(self.tabs)
         split.addWidget(self._text_panel())
