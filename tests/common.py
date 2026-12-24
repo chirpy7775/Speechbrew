@@ -77,8 +77,11 @@ class WindowsDevice(Device):
     def playing(self, i):
         return True
 
+    def played(self):
+        return time.monotonic() - self.start
+
     def _capture_available_frames(self):
-        now = int((time.monotonic() - self.start) * audio.RATE)
+        now = int(self.played() * audio.RATE)
         self.sent = max(self.sent, now - self.buffer)
         while self.sent + self.STEP <= now:
             if self.playing(self.sent):

@@ -55,14 +55,29 @@ class Recording(unittest.TestCase):
         self.assertEqual(set(steps.tolist()) - {1, 0, 2, -19999}, set())
         self.assertLess(abs(int(steps[steps > -100].sum()) - len(x)), 200)
 
+    def test_stuttering_device_does_not_tear_speech(self):
+        """Удалённый рабочий стол: устройство замирает на полсекунды и продолжает с того же места."""
+        class Stuttering(WindowsDevice):
+            def played(self):
+                whole, part = divmod(super().played(), 1)
+                return whole * .4 + min(part, .4)
+        x, _, _, _ = record(lambda k, w: Stuttering(k), 4, "desktop")
+        self.assertGreater(len(x) / audio.RATE, 1.4)
+        steps = np.diff(np.round(x * 32767).astype(int))
+        self.assertEqual(set(steps.tolist()) - {1, 0, 2, -19999}, set())
+        # микрофон при этом пишется без дыр, даже когда звук компьютера отстал намного
+        x, _, _, _ = record(lambda k, w: Device(k, .1) if k == "mic" else Stuttering(k), 7)
+        self.assertGreater(len(x) / audio.RATE, 3.5)
+        self.assertEqual(int((x < .09).sum()), 0)
+
     def test_pause_in_computer_audio_keeps_its_length(self):
         class Paused(WindowsDevice):
             def playing(self, i):
-                return not 1.5 * audio.RATE <= i < 3 * audio.RATE
-        x, _, _, _ = record(lambda k, w: Paused(k), 4.5, "desktop")
+                return not 1.5 * audio.RATE <= i < 4 * audio.RATE
+        x, _, _, _ = record(lambda k, w: Paused(k), 5.5, "desktop")
         quiet = np.flatnonzero(x == 0)
         # поток мог проснуться позже конца паузы, тогда она чуть короче; речь при этом цела
-        self.assertAlmostEqual(len(quiet) / audio.RATE, 1.5, delta=.15)
+        self.assertAlmostEqual(len(quiet) / audio.RATE, 2.5, delta=.15)
         self.assertEqual(quiet[-1] - quiet[0] + 1, len(quiet))
         self.assertAlmostEqual(quiet[0] / audio.RATE, 1.5, delta=.06)
 

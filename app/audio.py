@@ -104,17 +104,17 @@ def _find(kind, wanted):
 class _Capture:
     """Чтение устройства без вставок тишины внутрь речи.
 
-    Пока на компьютере ничего не играет, Windows не присылает звук вообще, и паузу надо
-    дополнять самим. soundcard делает это по времени ожидания и ошибается, когда программе
-    не дали процессор: добавляет тишину, хотя звук уже лежит в буфере. Здесь тишина
-    добавляется, только если буфер точно пуст, и ровно столько, сколько не хватает по часам."""
-    IDLE = 0.08      # с без звука, после которых это тишина, а не ожидание очередной порции
+    Пока на компьютере ничего не играет, Windows не присылает звук вообще, и паузу надо дополнять
+    самим. soundcard делает это сразу и рвёт речь, когда программе не дали процессор или само
+    устройство замерло посреди слова (так бывает через удалённый рабочий стол: оно продолжит с того же
+    места). Здесь тишина добавляется, только когда звука нет давно, и ровно столько, сколько его нет."""
+    IDLE = 1.5       # с без звука, после которых это тишина, а не заминка
     MARGIN = 0.03    # с: столько звука может быть ещё в пути
 
     def __init__(self, rec):
         self.rec = rec
-        self.begin = self.fresh = time.perf_counter()
-        self.got = 0
+        self.fresh = time.perf_counter()    # когда приходил звук
+        self.filled = 0                     # сколько отсчётов тишины добавлено с тех пор
 
     def read(self):
         if not hasattr(self.rec, "_capture_available_frames"):  # Linux: PulseAudio сам шлёт тишину
@@ -124,17 +124,15 @@ class _Capture:
             parts.append(self.rec._record_chunk())
         now = time.perf_counter()
         if parts:
-            self.fresh = now
-        elif now - self.fresh > self.IDLE:
-            missing = int((now - self.begin - self.MARGIN) * RATE) - self.got
+            self.fresh, self.filled = now, 0
+            return np.concatenate(parts)
+        if now - self.fresh > self.IDLE:
+            missing = int((now - self.fresh - self.MARGIN) * RATE) - self.filled
             if missing > 0:
-                parts.append(np.zeros(missing, np.float32))
-        if not parts:
-            time.sleep(0.01)
-            return np.zeros(0, np.float32)
-        data = np.concatenate(parts)
-        self.got += len(data)
-        return data
+                self.filled += missing
+                return np.zeros(missing, np.float32)
+        time.sleep(0.01)
+        return np.zeros(0, np.float32)
 
 
 class _Source(threading.Thread):
