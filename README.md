@@ -31,7 +31,7 @@ Choose a source: microphone, computer audio, or both (handy for online classes).
 
 If you plug in headphones during a recording and the device is set to `Default`, the program switches to them. It warns you when the microphone is silent, a device is disconnected or the disk is almost full.
 
-If you turn off **Show text while recording**, the recording is transcribed in full after you stop. This is slightly more accurate.
+Live text is cut at pauses, so sentences may break in two. With **Redo the whole recording when it ends** on, the recording is transcribed again after you stop, and the clean text replaces the draft. If you turn off **Show text while recording**, the recording is transcribed only once, after you stop.
 
 ## Models
 

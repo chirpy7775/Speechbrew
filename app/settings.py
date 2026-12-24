@@ -12,6 +12,7 @@ DEFAULTS = {
     "formats": ["txt", "srt"],
     "timecodes": False,
     "live": True,
+    "redo": True,            # после записи распознать её целиком вместо чернового живого текста
     "beside": True,          # класть текст рядом с исходным файлом
     "source": "both",        # mic | desktop | both
     "mic": "",               # "" = устройство по умолчанию

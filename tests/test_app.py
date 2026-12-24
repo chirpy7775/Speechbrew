@@ -153,6 +153,68 @@ class App(unittest.TestCase):
         self.assertEqual((self.texts(), self.texts(self.lesson)), ([], []))
         self.assertIn("Could not save", w.file_status.text())
 
+    def dictate(self, w):
+        """Записывает заметку с живым текстом до начала чистового прогона."""
+        w.start_record()
+        self.assertTrue(until(lambda: w.live and len(w.segments) == 2, 5))
+        w.toggle_record()
+        self.assertTrue(until(lambda: w.job, 5))
+        return w.record_path.stem
+
+    def test_clean_text_replaces_the_draft(self):
+        w = self.window()
+        name = self.dictate(w)
+        self.assertEqual(self.texts(), [f"{name} (draft).srt", f"{name} (draft).txt"])
+        self.assertIn("(draft)", w.title.text())
+        self.assertIn("Первая", w.text.toPlainText())
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertEqual(self.texts(), [f"{name}.srt", f"{name}.txt"])
+        self.assertNotIn("(draft)", w.title.text())
+        self.assertEqual(len(w.segments), 2)
+
+    def test_stopped_or_edited_draft_is_kept(self):
+        w = self.window()
+        name = self.dictate(w)
+        w.toggle_queue()
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertEqual(self.texts(), [f"{name} (draft).srt", f"{name} (draft).txt"])
+        (paths.TRANSCRIPTS / f"{name} (draft).txt").write_text("мои правки", "utf-8")
+        FakeJob.hold = False
+        w.toggle_queue()
+        spin(100)
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertEqual(self.texts(), [f"{name} (draft).txt", f"{name}.srt", f"{name}.txt"])
+
+    def test_new_recording_goes_before_the_clean_pass(self):
+        w = self.window()
+        self.dictate(w)
+        first = w.item
+        w.start_record()
+        self.assertTrue(until(lambda: w.live, 5))
+        self.assertIsNone(w.job)
+        self.assertEqual(first.text(1), "Waiting")
+        w.toggle_record()
+        self.assertTrue(until(lambda: not w.live and w.job, 5))
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: len(self.texts()) == 4 and not w.job and not w.live, 8))
+        self.assertFalse([t for t in self.texts() if "draft" in t])
+
+    def test_redo_depends_on_live_text(self):
+        w = self.window()
+        self.assertTrue(w.redo.isChecked() and w.redo.isEnabled())
+        w.live_on.setChecked(False)
+        self.assertFalse(w.redo.isEnabled())
+        w.live_on.setChecked(True)
+        w.redo.setChecked(False)
+        w.start_record()
+        self.assertTrue(until(lambda: w.live, 5))
+        w.toggle_record()
+        self.assertTrue(until(lambda: not w.live and not w.recorder, 5))
+        self.assertIsNone(w.job)
+        name = w.record_path.stem
+        self.assertEqual(self.texts(), [f"{name}.srt", f"{name}.txt"])
+
     def test_live_waits_for_gpu(self):
         devices.find_gpus = lambda: time.sleep(1.5) or GPU
         w = self.window(ready=False)
