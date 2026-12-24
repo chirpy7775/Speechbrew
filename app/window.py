@@ -399,14 +399,19 @@ class Window(QWidget):
             return "stopped", "Stopped", "Stopped"
         if error:
             return "error", "Error", error
+        if not segments and row.draft:
+            return "done", "Draft only", "No speech found in the whole recording. The draft text is kept"
         if not segments:
             return "done", "No speech", "No speech found. If it is quiet, turn off Skip silence."
         files = self.saver.save(segments, name, row.path)
         row.saved = files[0]
-        if row.draft:
+        message = f"Done in {self.progress.spent()}. Saved: {self.saver.told(files, row.path)}"
+        if row.draft and row.draft.much_longer_than(segments):
+            message += ". The draft has more text, so it is kept too"
+        elif row.draft:
             row.draft.discard()
-            row.draft = None
-        return "done", "Done", f"Done in {self.progress.spent()}. Saved: {self.saver.told(files, row.path)}"
+        row.draft = None
+        return "done", "Done", message
 
     # ---------- запись ----------
 

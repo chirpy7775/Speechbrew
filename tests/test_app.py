@@ -210,6 +210,23 @@ class App(unittest.TestCase):
         self.assertEqual(w.shown.transcript().name, f"{name}.txt")
         self.assertEqual(len(w.panel.segments), 2)
 
+    def test_poor_clean_text_does_not_replace_the_draft(self):
+        for found, status in (((), "Draft only"), (((0, 1, "Да."),), "Done")):
+            with self.subTest(status):
+                heard, w = FakeJob.heard, self.window()
+                name = self.dictate(w)
+                w.job.segments[:] = found  # чистовой прогон нашёл меньше, чем живой текст
+                FakeJob.hold = False
+                self.assertTrue(until(lambda: not w.job, 5))
+                draft, clean = [f"{name} (draft).srt", f"{name} (draft).txt"], [f"{name}.srt", f"{name}.txt"]
+                self.assertEqual(self.texts(), draft + (clean if found else []))
+                self.assertEqual(w.queue.topLevelItem(0).text(1), status)
+                self.assertIn("draft", w.file_status.text().lower())
+                FakeJob.heard, FakeJob.hold = heard, True
+                w.close()
+                for f in (*paths.TRANSCRIPTS.iterdir(), *paths.RECORDINGS.iterdir()):
+                    f.unlink()
+
     def test_clean_text_is_shown_while_it_is_made(self):
         FakeJob.silent = True
         w = self.window()

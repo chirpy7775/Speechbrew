@@ -12,6 +12,11 @@ class Draft:
     segments: list
     files: dict = field(default_factory=dict)  # файл черновика -> содержимое, чтобы заметить правки пользователя
 
+    def much_longer_than(self, segments):
+        """Чистовой прогон потерял больше половины текста: такой черновик выбрасывать нельзя."""
+        draft, clean = (sum(len(text) for _, _, text in s) for s in (self.segments, segments))
+        return draft > clean * 2
+
     def discard(self):
         """Чистовой текст сохранён, черновик больше не нужен. Если его успели поправить руками, не трогаем."""
         for path, data in self.files.items():
