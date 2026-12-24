@@ -58,6 +58,8 @@ Tests need a built `Speechbrew` folder next to `Speechbrew-src`. Run each file i
 
 To make a release, change `VERSION` in `app/paths.py`, build, then run `tools\build_windows.ps1 release`. The archive appears next to `Speechbrew-src` and contains no settings, recordings or transcripts. After changing library versions, run `tools/licenses.py` and update `licenses/README.md`.
 
+GitHub can do the same: push a tag `v<version>`, and the Release workflow builds the program, tests it and publishes the archive. Started by hand, it only builds and tests.
+
 ## License
 
 Speechbrew is under the [GNU General Public License v3.0](LICENSE). It uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp), Qt (PySide6), FFmpeg, Python and other components under their own licenses, all listed in [licenses](licenses/README.md).

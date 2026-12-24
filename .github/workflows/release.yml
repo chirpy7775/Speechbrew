@@ -1,0 +1,127 @@
+# Собирает Speechbrew на Windows-машине GitHub и проверяет готовый архив.
+# Запуск вручную только собирает и проверяет, метка v* ещё и выкладывает релиз.
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BUILD: powershell -NoProfile -ExecutionPolicy Bypass -File src\tools\build_windows.ps1
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          path: src
+
+      - name: Cache keys
+        id: keys
+        run: |
+          $s = [IO.File]::ReadAllText("src\tools\build_windows.ps1").Replace("`r", '')
+          function Part($name) { [regex]::Match($s, "(?s)\nfunction $name\b.*?\n(?=function |\n)").Value }
+          function Hash($text) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))).Substring(0, 16) }
+          $versions = ([regex]::Matches($s, '(?m)^\$(Whisper|Llvm|Ffmpeg|Zlib)(Tag|Ver|Sha) .*$').Value) -join "`n"
+          $engine, $ffmpeg = (Part 'Step-engine'), (Part 'Step-ffmpeg')
+          if ($engine.Length -lt 500 -or $ffmpeg.Length -lt 500) { throw 'build steps not found' }
+          "engine=engine-$(Hash ($versions + $engine))" >> $env:GITHUB_OUTPUT
+          "ffmpeg=ffmpeg-$(Hash ($versions + $ffmpeg + [IO.File]::ReadAllText('src\tools\build_ffmpeg.sh')))" >> $env:GITHUB_OUTPUT
+
+      - name: Python and models
+        run: |
+          Invoke-Expression "$env:BUILD python models"
+          exit $LASTEXITCODE
+      - name: Test without the engine
+        run: |
+          foreach ($t in 'export', 'app', 'audio') {
+            & Speechbrew\runtime\python\python.exe -X utf8 -B -s "src\tests\test_$t.py"
+            if ($LASTEXITCODE) { exit 1 }
+          }
+
+      - uses: actions/cache/restore@v6
+        id: engine
+        with:
+          path: Speechbrew/engine
+          key: ${{ steps.keys.outputs.engine }}
+      - name: Build whisper.cpp
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: |
+          Invoke-Expression "$env:BUILD llvm conda source engine"
+          exit $LASTEXITCODE
+      - uses: actions/cache/save@v6
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          path: Speechbrew/engine
+          key: ${{ steps.keys.outputs.engine }}
+
+      - uses: actions/cache/restore@v6
+        id: ffmpeg
+        with:
+          path: Speechbrew/engine/ffmpeg.exe
+          key: ${{ steps.keys.outputs.ffmpeg }}
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          Invoke-Expression "$env:BUILD ffmpeg"
+          exit $LASTEXITCODE
+      - uses: actions/cache/save@v6
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        with:
+          path: Speechbrew/engine/ffmpeg.exe
+          key: ${{ steps.keys.outputs.ffmpeg }}
+
+      - name: Program and archive
+        run: |
+          Invoke-Expression "$env:BUILD app release"
+          exit $LASTEXITCODE
+      - name: Test the unpacked archive
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $folder = Join-Path $env:RUNNER_TEMP 'Проверка архива'
+          $zip = (Get-ChildItem Speechbrew-*-windows-x64.zip).FullName
+          & Speechbrew\runtime\python\python.exe -X utf8 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $zip $folder
+          if ($LASTEXITCODE) { exit 1 }
+          $env:SPEECHBREW_BUILD = "$folder\Speechbrew"
+          & "$folder\Speechbrew\runtime\python\python.exe" -X utf8 -B -s src\tests\test_engine.py
+          exit $LASTEXITCODE
+      - name: Open the program with a file
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $home_ = Join-Path $env:RUNNER_TEMP 'Проверка архива\Speechbrew'
+          New-Item -ItemType Directory -Force "$home_\data" | Out-Null
+          '{"model": "ggml-small-q5_1.bin"}' | Set-Content "$home_\data\settings.json"
+          (Get-Item "$home_\Speechbrew.exe").VersionInfo | Format-List ProductName, ProductVersion
+          Start-Process "$home_\Speechbrew.exe" -ArgumentList "`"$PWD\src\tests\speech_ru.mp3`""
+          $end = (Get-Date).AddMinutes(4)
+          do { Start-Sleep 2; $text = Get-ChildItem "$home_\transcriptions\*.txt" -ErrorAction SilentlyContinue }
+          until ($text -or (Get-Date) -gt $end)
+          Get-Process pythonw -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle
+          Get-Content "$home_\data\log.txt" -ErrorAction SilentlyContinue
+          if (-not $text) { throw 'no transcript' }
+          $words = Get-Content $text -Raw -Encoding utf8
+          $words
+          if ($words -notmatch 'революции') { throw 'wrong transcript' }
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = (Get-ChildItem Speechbrew-*-windows-x64.zip*).FullName
+          if (-not ($files -match "Speechbrew-$($tag.TrimStart('v'))-windows")) { throw "tag $tag does not match VERSION" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE) { gh release create $tag --verify-tag --title "Speechbrew $($tag.TrimStart('v'))" --notes "Unpack the whole archive and run ``Speechbrew.exe``. Needs 64-bit Windows. Nothing to install, models are included." $files }
+          else { gh release upload $tag --clobber $files }
+          exit $LASTEXITCODE

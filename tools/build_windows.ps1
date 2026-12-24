@@ -30,6 +30,8 @@ $Cache = Join-Path $Root 'build'
 $Dist  = if ($env:SPEECHBREW_DIST) { $env:SPEECHBREW_DIST } else { Join-Path (Split-Path -Parent $Root) 'Speechbrew' }
 $Llvm  = "$Cache\llvm-mingw-$LlvmTag-ucrt-x86_64"
 $Conda = "$Cache\conda\env"
+$Cores = [Environment]::ProcessorCount
+$Jobs  = if ($Cores -gt 8) { $Cores - 4 } else { $Cores }
 $Version = [regex]::Match([IO.File]::ReadAllText("$Root\app\paths.py"), 'VERSION = "([\d.]+)"').Groups[1].Value
 foreach ($d in $Cache, $Dist, "$Dist\runtime", "$Dist\models") { New-Item -ItemType Directory -Force $d | Out-Null }
 
@@ -85,6 +87,7 @@ function Step-models {
 }
 function Step-engine {
   $out = "$Cache\engine-build"; $c = $Conda.Replace('\','/'); $l = $Llvm.Replace('\','/')
+  $old = $env:PATH
   $env:PATH = "$Llvm\bin;$Conda\Library\bin;$Conda;$env:SystemRoot\System32;$env:SystemRoot"
   Run cmake.exe @('-S',"$Cache\whisper.cpp",'-B',$out,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
     "-DCMAKE_C_COMPILER=$l/bin/x86_64-w64-mingw32-clang.exe", "-DCMAKE_CXX_COMPILER=$l/bin/x86_64-w64-mingw32-clang++.exe",
@@ -93,13 +96,14 @@ function Step-engine {
     "-DVulkan_GLSLC_EXECUTABLE=$c/Library/bin/glslc.exe",
     '-DBUILD_SHARED_LIBS=ON','-DGGML_BACKEND_DL=ON','-DGGML_NATIVE=OFF','-DGGML_CPU_ALL_VARIANTS=ON','-DGGML_VULKAN=ON','-DGGML_OPENMP=OFF',
     '-DWHISPER_BUILD_TESTS=OFF','-DWHISPER_BUILD_EXAMPLES=ON','-DWHISPER_SDL2=OFF')
-  Run cmake.exe @('--build',$out,'-j',"$([Math]::Max(1,[Environment]::ProcessorCount - 4))")
+  Run cmake.exe @('--build',$out,'-j',"$Jobs")
   New-Item -ItemType Directory -Force "$Dist\engine" | Out-Null
   Get-ChildItem "$Dist\engine" -File | Where-Object Name -ne 'ffmpeg.exe' | Remove-Item -Force
   Copy-Item "$out\bin\whisper-cli.exe","$out\bin\whisper-server.exe" "$Dist\engine"
   Get-ChildItem $out -Recurse -Filter *.dll | Copy-Item -Destination "$Dist\engine"
   Get-ChildItem "$Dist\engine" -File | ForEach-Object { Run "$Llvm\bin\llvm-strip.exe" @('--strip-unneeded', $_.FullName) }
   Copy-Item "$Cache\whisper.cpp\LICENSE" "$Dist\engine\LICENSE-whisper.cpp.txt"
+  $env:PATH = $old
 }
 function Step-ffmpeg {
   Step-llvm
@@ -116,7 +120,7 @@ function Step-ffmpeg {
   $env:PATH = "$git\usr\bin;$Llvm\bin;$Cache\conda\ffmpeg\Library\bin;$env:SystemRoot\System32"
   try {
     Run "$git\usr\bin\bash.exe" @("$Root\tools\build_ffmpeg.sh".Replace('\','/'), $src.Replace('\','/'), "$Dist\engine".Replace('\','/'),
-      'x86_64-w64-mingw32-', 'x86_64-w64-mingw32-clang', "$([Math]::Max(1,[Environment]::ProcessorCount - 4))")
+      'x86_64-w64-mingw32-', 'x86_64-w64-mingw32-clang', "$Jobs")
     Run "$Llvm\bin\llvm-strip.exe" @("$Dist\engine\ffmpeg.exe")
   } finally { $env:PATH = $old }
 }
