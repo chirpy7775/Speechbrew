@@ -1,0 +1,10 @@
+line-length = 130
+
+[lint]
+select = ["E", "F", "W", "B"]
+ignore = ["B905", "E731"]
+
+[lint.per-file-ignores]
+# сначала готовится путь к app, потом импорты; common нужен ради этой подготовки
+"tests/*" = ["E402", "F401", "B023"]
+"tools/screenshots.py" = ["E402"]

@@ -25,6 +25,10 @@ jobs:
         with:
           path: src
 
+      - name: Lint
+        run: |
+          pipx run ruff==0.17.8 check src
+          exit $LASTEXITCODE
       - name: Cache keys
         id: keys
         run: |
