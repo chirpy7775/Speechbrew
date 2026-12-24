@@ -1,10 +1,11 @@
+import os
 import struct
 import threading
 import time
 import unittest
 
 import common
-from common import Device, WindowsDevice, audio, np, record
+from common import Device, WindowsDevice, audio, np, paths, record
 
 
 class Recording(unittest.TestCase):
@@ -93,6 +94,24 @@ class Recording(unittest.TestCase):
         self.assertIn("disk is full", done[0])
         self.assertGreater(len(x), 16000)
         self.assertEqual(struct.unpack("<I", raw[40:44])[0], len(raw) - 44)
+
+    def test_recording_reaches_the_disk_while_it_goes(self):
+        path, synced, real = paths.RECORDINGS / "long.wav", [], os.fsync
+        path.unlink(missing_ok=True)
+        os.fsync = lambda f: synced.append(f) or real(f)
+        try:
+            wav = audio.WavFile(path)
+            for _ in range(250):
+                wav.write(np.ones(audio.RATE // 10, np.int16))
+        finally:
+            os.fsync = real
+        self.assertEqual(len(synced), 3)  # заголовок сразу и дважды по 10 с
+        raw = path.read_bytes()
+        self.assertEqual(struct.unpack("<I", raw[40:44])[0], 20 * audio.RATE * 2)
+        with self.assertRaises(FileExistsError):
+            audio.WavFile(path)
+        wav.close()
+        self.assertEqual(struct.unpack("<I", path.read_bytes()[40:44])[0], 25 * audio.RATE * 2)
 
     def test_no_device_at_all(self):
         def find(kind, wanted):

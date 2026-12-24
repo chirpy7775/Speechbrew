@@ -94,6 +94,7 @@ class WindowsDevice(Device):
 def record(find, seconds, source="both", name="r.wav", during=None):
     """Пишет через настоящий Recorder. Возвращает (уровни 0..1, предупреждения, итог)."""
     audio._find = find
+    (paths.RECORDINGS / name).unlink(missing_ok=True)
     warnings, done = [], []
     r = audio.Recorder(paths.RECORDINGS / name, source, "", "")
     r.warning.connect(warnings.append, Qt.DirectConnection)

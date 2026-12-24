@@ -391,6 +391,7 @@ class Pure(unittest.TestCase):
     def live(self, seconds, think):
         """Диктует без пауз впятеро быстрее обычного. Возвращает [(начало, длина, сколько уже записано)]."""
         path, asked, out = HOME / "steady.wav", [], []
+        path.unlink(missing_ok=True)
 
         class Job(engine.LiveJob):
             def _serve(self, gpu):

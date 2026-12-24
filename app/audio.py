@@ -205,11 +205,13 @@ class _Source(threading.Thread):
 
 
 class WavFile:
-    """WAV, который остаётся читаемым, даже если программу убили посреди записи."""
+    """WAV, который остаётся читаемым, даже если программу убили посреди записи.
+    Раз в SYNC секунд звук уходит на сам диск: при отключении света пропадёт только хвост."""
+    SYNC = 10
 
     def __init__(self, path):
         self.path = path
-        self.f = open(path, "wb")
+        self.f = open(path, "xb")
         self.bytes = 0
         self._header()
 
@@ -219,16 +221,20 @@ class WavFile:
                            1, 1, RATE, RATE * 2, 2, 16, b"data", size)
 
     def _header(self):
+        self.synced = self.bytes
         self.f.seek(0)
         self.f.write(self.header(self.bytes))
         self.f.seek(0, 2)
         self.f.flush()
+        os.fsync(self.f.fileno())
 
     def write(self, pcm):
-        before = self.bytes // (RATE * 10)
         self.f.write(pcm.tobytes())
         self.bytes += pcm.nbytes
-        self._header() if self.bytes // (RATE * 10) != before else self.f.flush()
+        if self.bytes - self.synced >= self.SYNC * RATE * 2:
+            self._header()
+        else:
+            self.f.flush()
 
     def close(self):
         """Не бросает ошибок: на полном диске надо сохранить то, что уже записано."""
@@ -241,6 +247,8 @@ class WavFile:
             if size >= 0:
                 with open(self.path, "r+b") as f:
                     f.write(self.header(size))
+                    f.flush()
+                    os.fsync(f.fileno())
         except OSError:
             pass
 
