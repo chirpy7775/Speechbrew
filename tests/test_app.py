@@ -424,6 +424,23 @@ class App(unittest.TestCase):
         self.assertTrue(until(lambda: len(w.queue.rows("done")) == 4, 8))
         self.assertEqual([j.source.stem[:9] for j in FakeJob.made], ["1", "Recording", "2", "3"])
 
+    def test_live_text_starts_after_the_current_file(self):
+        w = self.window()
+        w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"], start=True)
+        self.assertTrue(until(lambda: w.job, 5))
+        w.start_record()
+        spin(700)
+        self.assertIn("after the current file", w.record_status.text())
+        self.assertEqual((w.live, w.shown.path.stem), (None, "1"))
+        w.job.finish()
+        self.assertTrue(until(lambda: w.live and len(w.recording.segments) == 2, 5))
+        self.assertEqual((w.job, len(w.queue.rows("done")), len(w.queue.rows("wait"))), (None, 1, 1))
+        self.assertEqual(w.shown.path.stem, "1")  # готовый текст с экрана не убираем
+        FakeJob.hold = False
+        w.toggle_record()
+        self.assertTrue(until(lambda: len(w.queue.rows("done")) == 3, 5))
+        self.assertEqual([j.source.stem[:9] for j in FakeJob.made], ["1", "Recording", "Recording", "2"])
+
     def test_only_started_files_are_transcribed(self):
         w = self.window()
         w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"])

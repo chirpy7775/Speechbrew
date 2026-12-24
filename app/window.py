@@ -67,7 +67,7 @@ class Window(QWidget):
         self.stopping = ""                   # распознавание останавливают, строка перейдёт в это состояние
         self.recorder = self.live = None     # запись и живой текст
         self.recording = None                # строка записи, пока не решено, что с ней делать дальше
-        self.live_soon = False               # живой текст вот-вот начнётся, движок не занимать
+        self.live_soon = False               # живой текст ждёт движок, другим файлам его не отдавать
         self.shown = None                    # строка очереди, чей текст показан
         self.closing = False
 
@@ -436,10 +436,11 @@ class Window(QWidget):
         if live and self.job and self.item.draft and not self.stopping:
             self.stopping = "wait"  # чистовой прогон прошлой записи уступает живому тексту новой
             self.job.cancel()
-        self.live_soon = live and (not self.job or bool(self.stopping))
+        self.live_soon = live
+        after_file = live and self.job and not self.stopping  # файл доделывается, живой текст начнётся следом
         path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M.wav"))
         row = self.recording = Row(path, "record", "Recording")
-        self.queue.put_before(("run", "wait") if self.live_soon else ("wait",), row)
+        self.queue.put_before(("run", "wait") if live and not after_file else ("wait",), row)
         self.recorder = audio.Recorder(path, self.cfg["source"], self.cfg["mic"], self.cfg["speaker"], self)
         self.recorder.level.connect(self.record_level)
         self.recorder.elapsed.connect(self.record_time)
@@ -448,12 +449,15 @@ class Window(QWidget):
         self.clock.setText("0:00:00")
         self.record_warning.setText("")
         self.recorder.start()
-        if self.live_soon:
+        if not live:
+            self.record_status.setText("Recording. The text will appear after you stop.")
+        elif after_file:
+            self.record_status.setText("Recording. The text will start after the current file.")
+        else:
             self.queue.setCurrentItem(row)
             self.show_row(row)
+        if live:
             QTimer.singleShot(500, self.start_live)
-        else:
-            self.record_status.setText("Recording. The text will appear after you stop.")
         self.refresh_buttons()
 
     def record_level(self, peak):
@@ -463,7 +467,7 @@ class Window(QWidget):
         self.clock.setText(export.clock(sec))
 
     def start_live(self):
-        """Ждёт, пока появится файл записи, найдутся видеокарты и остановится прошлый прогон."""
+        """Ждёт, пока появится файл записи, найдутся видеокарты и освободится движок."""
         if not self.live_soon:
             return
         if self.probing:  # без видеокарты весь текст считал бы процессор
@@ -590,7 +594,7 @@ class Window(QWidget):
                 text = "Recording is in progress. Stop it and exit? The audio and the text so far will be saved."
             if QMessageBox.question(self, "Exit", text) != QMessageBox.Yes:
                 return event.ignore()
-        self.closing = True
+        self.closing, self.live_soon = True, False
         self.models_dialog.stop()
         if self.recorder:
             self.recorder.stop()
