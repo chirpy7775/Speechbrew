@@ -38,7 +38,7 @@ class FakeJob(QThread):
     """Стоит вместо FileJob и LiveJob: выдаёт две фразы и ждёт."""
     segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
     lag, done = Signal(float), Signal(object, str)
-    made, hold = [], True
+    made, hold, silent = [], True, False  # silent: чистовой прогон ничего не выдаёт сам
 
     def __init__(self, source, cfg, gpus, parent):
         super().__init__(parent)
@@ -52,7 +52,8 @@ class FakeJob(QThread):
         self.end = "finish"
 
     def run(self):
-        for seg in ((0, 1, "Первая фраза."), (1, 2, "Вторая фраза.")):
+        for seg in () if FakeJob.silent and self is not FakeJob.made[0] else \
+                ((0, 1, "Первая фраза."), (1, 2, "Вторая фраза.")):
             self.segments.append(seg)
             self.segment.emit(seg)
         while FakeJob.hold and not self.end:
@@ -66,7 +67,7 @@ class App(unittest.TestCase):
         audio.Recorder, engine.FileJob, engine.LiveJob = FakeRecorder, FakeJob, FakeJob
         devices.find_gpus = lambda: GPU
         QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
-        FakeJob.made, FakeJob.hold = [], True
+        FakeJob.made, FakeJob.hold, FakeJob.silent = [], True, False
         (paths.MODELS / "ggml-small-q5_1.bin").write_bytes(b"x")
         self.lesson = HOME / "занятие"
         self.lesson.mkdir(exist_ok=True)
@@ -190,15 +191,39 @@ class App(unittest.TestCase):
         w = self.window()
         name = self.dictate(w)
         self.assertEqual(self.texts(), [f"{name} (draft).srt", f"{name} (draft).txt"])
-        self.assertIn("(draft)", w.title.text())
         self.assertEqual(w.transcript(w.item).name, f"{name} (draft).txt")
-        self.assertIn("Первая", w.text.toPlainText())
         FakeJob.hold = False
         self.assertTrue(until(lambda: not w.job, 5))
         self.assertEqual(self.texts(), [f"{name}.srt", f"{name}.txt"])
         self.assertNotIn("(draft)", w.title.text())
         self.assertEqual(w.transcript(w.shown).name, f"{name}.txt")
         self.assertEqual(len(w.segments), 2)
+
+    def test_clean_text_is_shown_while_it_is_made(self):
+        FakeJob.silent = True
+        w = self.window()
+        name = self.dictate(w)
+        self.assertEqual(w.title.text(), f"{name}.wav (draft)")
+        self.assertIn("Первая", w.text.toPlainText())
+        w.job.segment.emit((0, 1, "Чистая фраза."))
+        spin(50)
+        self.assertEqual((w.title.text(), w.text.toPlainText()), (f"{name}.wav", "Чистая фраза."))
+        w.job.segment.emit((1, 2, "И ещё одна."))
+        spin(50)
+        self.assertEqual(w.text.toPlainText(), "Чистая фраза. И ещё одна.")
+        w.toggle_queue()  # прогон остановлен, полный текст есть только в черновике
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertEqual(w.title.text(), f"{name}.wav (draft)")
+        self.assertIn("Первая", w.text.toPlainText())
+
+    def test_finished_recording_stays_on_screen(self):
+        w = self.window()
+        w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"])
+        name = self.dictate(w)
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: len(self.texts(self.lesson)) == 4 and not w.job, 8))
+        self.assertEqual((w.title.text(), len(w.segments)), (f"{name}.wav", 2))
+        self.assertEqual(w.queue.currentItem().text(0), f"{name}.wav")
 
     def test_stopped_or_edited_draft_is_kept(self):
         w = self.window()

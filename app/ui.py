@@ -636,7 +636,7 @@ class Window(QWidget):
             return
         self.shown = item
         draft = self.drafts.get(item.data(0, Qt.UserRole))
-        if draft:  # пока идёт чистовой прогон, можно читать черновик
+        if draft and not (item is self.item and self.results[id(item)]):  # чистового текста ещё нет
             return self.show_segments(draft[0], f"{item.text(0)} (draft)")
         self.show_segments(self.results.setdefault(id(item), []), item.text(0))
 
@@ -796,7 +796,8 @@ class Window(QWidget):
                     self.queue.topLevelItem(i).setData(1, Qt.UserRole, "wait")
             self.next_file()
 
-    def next_file(self, first=None):
+    def next_file(self, first=None, follow=True):
+        """follow: показать текст этого файла. Иначе на экране остаётся то, что читает пользователь."""
         if self.job or self.live:
             return
         if self.probing:  # видеокарты ещё ищутся, начнём сразу после
@@ -820,7 +821,7 @@ class Window(QWidget):
         item.setData(1, Qt.UserRole, "run")
         item.setText(1, "Running")
         self.results[id(item)] = []
-        if not self.recorder:
+        if follow and not self.recorder:
             self.queue.setCurrentItem(item)
             self.show_item(item)
         self.started = time.monotonic()
@@ -837,10 +838,13 @@ class Window(QWidget):
         self.refresh_buttons()
 
     def file_segment(self, seg):
-        if self.shown is self.item and self.item.data(0, Qt.UserRole) not in self.drafts:
-            self.append_segment(seg)       # self.segments — тот же список, что в results
+        text = self.results[id(self.item)]
+        if self.shown is self.item:
+            if self.segments is not text:  # на экране черновик, дальше показываем чистовой текст
+                self.show_segments(text, self.item.text(0))
+            self.append_segment(seg)       # дописывает в тот же список
         else:
-            self.results[id(self.item)].append(seg)
+            text.append(seg)
 
     def file_stage(self, text):
         self.stage = text
@@ -875,7 +879,8 @@ class Window(QWidget):
         partial = self.job.segments
         source = self.item.data(0, Qt.UserRole)
         item, self.item, self.job = self.item, None, None
-        if self.shown is item:
+        recording, watching = Path(source).parent == paths.RECORDINGS, self.shown is item
+        if watching:
             self.tidy()
         self.bar.setValue(0)
         cancelled = segments is None
@@ -898,8 +903,6 @@ class Window(QWidget):
                 item.setData(0, SAVED, str(files[0]))
                 if source in self.drafts:
                     self.drop_draft(source)
-                    if self.shown is item:
-                        self.show_item(item)
                 state, text = "done", "Done"
                 message = f"Done in {export.clock(time.monotonic() - self.started)}. Saved: {self.told(files, source)}"
             except OSError as e:
@@ -908,10 +911,12 @@ class Window(QWidget):
         item.setText(1, text)
         item.setToolTip(1, message)
         self.file_status.setText(message)
-        if Path(source).parent == paths.RECORDINGS and not self.recorder and not self.live:
+        if watching and source in self.drafts:  # чистового текста не вышло, возвращаем черновик
+            self.show_item(item)
+        if recording and not self.recorder and not self.live:
             self.record_status.setText("")  # про чистовой прогон уже написано выше
         if not cancelled and not self.closing and not self.resume:
-            self.next_file()
+            self.next_file(follow=watching and not recording)  # готовую запись с экрана не убираем
         self.refresh_buttons()
         self.resume_queue()
 
@@ -1007,7 +1012,7 @@ class Window(QWidget):
     def resume_queue(self):
         if self.resume and not self.recorder and not self.live and not self.job:
             self.resume = False
-            self.next_file()
+            self.next_file(follow=self.shown is None)
 
     def live_done(self, segments, error):
         if self.closing:  # всё сохраняет closeEvent
