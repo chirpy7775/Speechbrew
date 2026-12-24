@@ -43,9 +43,8 @@ def shot(name, window=w):
 
 
 def row(name, status, state):
-    item = w.add_files([HOME / name])
-    item.setText(1, status)
-    item.setData(1, Qt.UserRole, state)
+    item = ui.Row(HOME / name, state, status)
+    w.queue.addTopLevelItem(item)
     return item
 
 
@@ -55,7 +54,7 @@ shot("en2_models", w.models_dialog)
 w.models_dialog.close()
 
 done = row("Лекция 1.mp4", "Done", "done")
-w.results[id(done)] = list(SEGMENTS)
+done.segments = list(SEGMENTS)
 row("Recording 2026-12-24 14-05.wav", "40%", "run")
 row("Семинар.mp3", "Waiting", "wait")
 w.queue.setCurrentItem(done)
@@ -72,7 +71,7 @@ w.file_status.setText("")
 w.start_record()
 until(lambda: w.live, 5)
 spin(300)
-w.show_segments(list(SEGMENTS), w.record_path.stem)
+w.show_segments(list(SEGMENTS), w.recording.path.name)
 w.clock.setText("0:12:34")
 w.meter.setValue(60)
 w.record_status.setText("Listening")

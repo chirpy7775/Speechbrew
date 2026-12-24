@@ -1,7 +1,9 @@
+import logging
 import os
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QStandardPaths, Qt, QTimer, QUrl, Signal
@@ -42,7 +44,7 @@ QLabel#warn { color: #d9822b; }
 """
 
 
-SAVED = Qt.UserRole + 1      # файл с текстом этой строки
+log = logging.getLogger("window")
 
 
 def open_path(path):
@@ -98,6 +100,36 @@ class Note(QLabel):
     def setText(self, text):
         super().setText(text)
         self.setVisible(bool(text))
+
+
+@dataclass
+class Draft:
+    """Живой текст записи, пока не готов чистовой."""
+    segments: list
+    files: dict  # файл черновика -> его содержимое, чтобы заметить правки пользователя
+
+
+class Row(QTreeWidgetItem):
+    """Строка очереди. Состояния:
+    new - добавлена и ждёт Start; wait - пойдёт в работу сама, как только освободится движок;
+    record - ещё записывается; run - распознаётся; stopped, done, error - закончена."""
+
+    __eq__, __hash__ = object.__eq__, object.__hash__  # Qt определяет только «меньше», для сортировки
+
+    def __init__(self, path, state, text="Waiting"):
+        path = Path(path)
+        super().__init__([path.name])
+        self.setToolTip(0, str(path))
+        self.path = path
+        self.segments = []
+        self.draft = None   # Draft
+        self.saved = None   # файл с готовым текстом
+        self.mark(state, text)
+
+    def mark(self, state, text, hint=""):
+        self.state = state
+        self.setText(1, text)
+        self.setToolTip(1, hint)
 
 
 class Bridge(QObject):
@@ -225,17 +257,15 @@ class Window(QWidget):
         super().__init__()
         self.cfg = Settings()
         self.gpus = []
-        self.job = self.item = None          # текущий файл
-        self.recorder = self.live = None
-        self.record_path = None
+        self.job = self.item = None          # распознавание файла и его строка
+        self.stopping = ""                   # распознавание останавливают, строка перейдёт в это состояние
+        self.recorder = self.live = None     # запись и живой текст
+        self.recording = None                # строка записи, пока не решено, что с ней делать дальше
+        self.live_soon = False               # живой текст вот-вот начнётся, движок не занимать
         self.segments = []                   # то, что показано справа
         self.shown = None                    # строка очереди, чей текст показан
-        self.results = {}                    # id(строки) -> сегменты
         self.closing = False
-        self.drafts = {}                     # запись -> (черновик живого текста, {файл: содержимое})
-        self.resume = False                  # чистовой прогон уступил место новой записи
         self.sound_error, self.no_mic = "", False
-        self.waits_for_model = None          # что запустить, когда скачается первая модель
 
         self.setWindowTitle(f"Speechbrew {paths.VERSION}")
         icon = Path(__file__).with_name("icon.png")
@@ -503,9 +533,8 @@ class Window(QWidget):
 
     def models_changed(self):
         self.refresh_models()
-        if self.waits_for_model and self.cfg["model"]:
-            first, = self.waits_for_model
-            self.next_file(first)
+        if self.cfg["model"]:
+            self.next_file()
 
     def _probe_gpus(self):
         self.bridge.gpus.emit(devices.find_gpus())
@@ -515,10 +544,7 @@ class Window(QWidget):
         n = engine.pick_gpu("auto", gpus)
         name = next((g["name"] for g in gpus if g["index"] == n), "CPU")
         self.set_devices(f"Auto ({name})")
-        self.refresh_buttons()
-        if getattr(self, "start_when_ready", False):
-            self.start_when_ready = False
-            self.next_file(self.start_first)
+        self.next_file()
 
     def set_devices(self, auto):
         rows = [(auto, "auto"), ("CPU", "cpu")]
@@ -562,10 +588,10 @@ class Window(QWidget):
         return bool(self.job or self.recorder or self.live)
 
     def refresh_buttons(self):
-        waiting = any(self._state(i) in ("wait", "stopped") for i in range(self.queue.topLevelItemCount()))
+        can_start = self.rows("new", "wait", "stopped") and not (self.live or self.live_soon or self.probing)
         self.go.setText("Stop" if self.job else "Start")
         self._danger(self.go, bool(self.job))
-        self.go.setEnabled(bool(self.job) or (waiting and not self.live and not self.probing))
+        self.go.setEnabled(not self.stopping if self.job else bool(can_start))
         self.rec.setText("Stop recording" if self.recorder else
                          "Don't wait, transcribe later" if self.live else "Record")
         self.rec.setIcon(QIcon() if self.recorder or self.live else self.dot)
@@ -591,7 +617,9 @@ class Window(QWidget):
     def show_segments(self, segments, title):
         self.segments = segments
         self.title.setText(title)
-        self.text.setPlainText((export.timed if self.cfg["timecodes"] else export.plain)(segments))
+        text = export.timed(segments) if self.cfg["timecodes"] else export.plain(segments).rstrip("\n")
+        self.text.setPlainText(text)
+        self.paragraph = len(text) - text.rfind("\n") - 1  # append_segment продолжит этот же абзац
 
     def append_segment(self, seg):
         """Дописывает в конец, не сбивая выделение и прокрутку."""
@@ -632,14 +660,22 @@ class Window(QWidget):
         self.cfg.put("timecodes", on)
         self.show_segments(self.segments, self.title.text())
 
-    def show_item(self, item):
-        if self.live or self.recorder:
+    def show_item(self, row):
+        self.shown = row
+        segments, title = row.segments, row.path.name
+        if row.draft and not (row is self.item and segments):  # чистового текста ещё нет
+            segments, title = row.draft.segments, f"{title} (draft)"
+        if self.segments is not segments or self.title.text() != title:
+            self.show_segments(segments, title)
+
+    def add_segment(self, row, seg):
+        """Очередная фраза этой строки."""
+        if self.shown is not row:
+            row.segments.append(seg)
             return
-        self.shown = item
-        draft = self.drafts.get(item.data(0, Qt.UserRole))
-        if draft and not (item is self.item and self.results[id(item)]):  # чистового текста ещё нет
-            return self.show_segments(draft[0], f"{item.text(0)} (draft)")
-        self.show_segments(self.results.setdefault(id(item), []), item.text(0))
+        if self.segments is not row.segments:  # на экране черновик, дальше показываем чистовой текст
+            self.show_segments(row.segments, row.path.name)
+        self.append_segment(seg)               # дописывает в тот же список
 
     def beside(self, source):
         """Папка исходного файла, если текст надо класть рядом с ним. Записей с микрофона это не касается."""
@@ -667,7 +703,7 @@ class Window(QWidget):
                 with open(path, "x", encoding="utf-8-sig" if fmt == "txt" and paths.WINDOWS else "utf-8") as f:
                     saved.append(path)
                     f.write(export.FORMATS[fmt](segments))
-        except OSError:
+        except Exception:
             for path in saved:  # не оставляем половину
                 path.unlink(missing_ok=True)
             raise
@@ -691,20 +727,23 @@ class Window(QWidget):
         text = self.transcript(self.shown) if self.shown else None
         open_path(text.parent if text else paths.TRANSCRIPTS)
 
-    def transcript(self, item):
+    def transcript(self, row):
         """Файл с текстом этой строки: готовый или, пока идёт чистовой прогон, черновик."""
-        draft = self.drafts.get(item.data(0, Qt.UserRole))
-        files = [Path(item.data(0, SAVED))] if item.data(0, SAVED) else []
-        return next((f for f in files + list(draft[1] if draft else []) if f.is_file()), None)
+        files = [row.saved] if row.saved else []
+        return next((f for f in files + list(row.draft.files if row.draft else []) if f.is_file()), None)
 
-    def show_row(self, item):
-        source = Path(item.data(0, Qt.UserRole))
-        if path := self.transcript(item) or (source if source.is_file() else None):
+    def show_row(self, row):
+        if path := self.transcript(row) or (row.path if row.path.is_file() else None):
             show_in_folder(path)
 
-    def row_menu(self, item):
-        text, source = self.transcript(item), Path(item.data(0, Qt.UserRole))
+    def row_menu(self, row):
+        text, source = self.transcript(row), row.path
         menu = QMenu(self)
+        chosen = [r for r in {row, *self.queue.selectedItems()} if r.state in ("new", "stopped", "done", "error")]
+        again = row.state in ("done", "error")
+        menu.addAction("Transcribe again" if again else "Transcribe",
+                       lambda: self.transcribe(chosen)).setEnabled(row in chosen)
+        menu.addSeparator()
 
         def add(title, path, act):
             action = menu.addAction(title, lambda: act(path))
@@ -724,32 +763,24 @@ class Window(QWidget):
 
     # ---------- очередь файлов ----------
 
-    def _state(self, i):
-        return self.queue.topLevelItem(i).data(1, Qt.UserRole)
+    def rows(self, *states):
+        every = (self.queue.topLevelItem(i) for i in range(self.queue.topLevelItemCount()))
+        return [row for row in every if row.state in states]
 
     def add_files(self, files, start=False):
-        """Возвращает первую добавленную строку. Папки просматриваются в фоне: они бывают огромными."""
+        """Папки просматриваются в фоне: они бывают огромными."""
         files = [Path(f) for f in files]
         folders = [f for f in files if f.is_dir()]
         if folders:
             self.file_status.setText("Looking for media files in the folder")
             threading.Thread(target=self._scan, args=(folders, start), daemon=True).start()
-        added = None
-        for p in files:
-            if p in folders:
-                continue
-            item = QTreeWidgetItem([p.name, "Waiting"])
-            item.setToolTip(0, str(p))
-            item.setData(0, Qt.UserRole, str(p))
-            item.setData(1, Qt.UserRole, "wait")
-            self.queue.addTopLevelItem(item)
-            added = added or item
-        if added and not self.live and not self.recorder:
+        added = [Row(f, "wait" if start or self.job else "new") for f in files if f not in folders]
+        if added:
+            self.queue.addTopLevelItems(added)
             self.tabs.setCurrentIndex(0)
+        if start:
+            self.next_file()
         self.refresh_buttons()
-        if start and added and not self.job and not self.live:
-            self.next_file(added)
-        return added
 
     def _scan(self, folders, start):
         found = []
@@ -778,74 +809,65 @@ class Window(QWidget):
             self.add_files(files)
 
     def remove_files(self):
-        for item in self.queue.selectedItems():
-            if item is not self.item:
-                self.results.pop(id(item), None)
-                if self.shown is item:
-                    self.shown = None
-                    self.show_segments([], "Transcript")
-                self.queue.takeTopLevelItem(self.queue.indexOfTopLevelItem(item))
+        for row in self.queue.selectedItems():
+            if row.state not in ("run", "record"):
+                self.remove_row(row)
         self.refresh_buttons()
+
+    def remove_row(self, row):
+        if self.shown is row:
+            self.shown = None
+            self.show_segments([], "Transcript")
+        self.queue.takeTopLevelItem(self.queue.indexOfTopLevelItem(row))
 
     def toggle_queue(self):
         if self.job:
-            self.go.setEnabled(False)
+            self.stopping = "stopped"
             self.job.cancel()
+            self.refresh_buttons()
         else:
-            for i in range(self.queue.topLevelItemCount()):
-                if self._state(i) == "stopped":
-                    self.queue.topLevelItem(i).setData(1, Qt.UserRole, "wait")
-            self.next_file()
+            self.transcribe(self.rows("new", "stopped"))
 
-    def next_file(self, first=None, follow=True):
-        """follow: показать текст этого файла. Иначе на экране остаётся то, что читает пользователь."""
-        if self.job or self.live:
-            return
-        if self.probing:  # видеокарты ещё ищутся, начнём сразу после
-            self.start_when_ready = True
-            self.start_first = first
-            self.file_status.setText("Checking the GPU")
-            return
-        rows = [self.queue.topLevelItem(i) for i in range(self.queue.topLevelItemCount()) if self._state(i) == "wait"]
-        if not rows:
-            self.refresh_buttons()
-            return
-        if not self.cfg["model"]:
-            self.waits_for_model = (first,)
-            self.file_status.setText("Download a model, then transcription will start")
-            self.ask_model()
-            self.refresh_buttons()
-            return
-        self.waits_for_model = None
-        self.resume = False
-        item = self.item = first if first in rows else rows[0]
-        item.setData(1, Qt.UserRole, "run")
-        item.setText(1, "Running")
-        self.results[id(item)] = []
-        if follow and not self.recorder:
-            self.queue.setCurrentItem(item)
-            self.show_item(item)
+    def transcribe(self, rows):
+        for row in rows:
+            row.mark("wait", "Waiting")
+        self.next_file(follow=True)
+
+    def next_file(self, follow=False):
+        """Берёт в работу первую ждущую строку, если движок свободен. Звать можно в любой момент.
+        follow: показать её текст. Иначе на экране остаётся то, что читает пользователь."""
+        rows = self.rows("wait")
+        if rows and not self.job:
+            if self.live or self.live_soon:  # живой текст важнее, продолжит live_done
+                self.file_status.setText("Files will be transcribed after the recording")
+            elif self.probing:  # продолжит set_gpus
+                self.file_status.setText("Checking the GPU")
+            elif not self.cfg["model"]:  # продолжит models_changed
+                self.file_status.setText("Download a model, then transcription will start")
+                self.ask_model()
+            else:
+                self.start_file(rows[0], follow or not self.shown)
+        self.refresh_buttons()
+
+    def start_file(self, row, follow):
+        self.item = row
+        row.mark("run", "Running")
+        row.segments = []
+        if follow:
+            self.queue.setCurrentItem(row)
+        if follow or self.shown is row:
+            self.show_item(row)
         self.started = time.monotonic()
         self.fraction = 0.0
         self.stage = ""
         self.pace_time, self.pace_from = self.started, None
-        self.job = engine.FileJob(item.data(0, Qt.UserRole), self.cfg, self.gpus, self)
-        self.job.segment.connect(self.file_segment)
+        self.job = engine.FileJob(row.path, self.cfg, self.gpus, self)
+        self.job.segment.connect(lambda seg: self.add_segment(row, seg))
         self.job.progress.connect(self.file_progress)
         self.job.status.connect(self.file_stage)
         self.job.restarted.connect(self.file_restarted)
         self.job.done.connect(self.file_done)
         self.job.start()
-        self.refresh_buttons()
-
-    def file_segment(self, seg):
-        text = self.results[id(self.item)]
-        if self.shown is self.item:
-            if self.segments is not text:  # на экране черновик, дальше показываем чистовой текст
-                self.show_segments(text, self.item.text(0))
-            self.append_segment(seg)       # дописывает в тот же список
-        else:
-            text.append(seg)
 
     def file_stage(self, text):
         self.stage = text
@@ -869,61 +891,62 @@ class Window(QWidget):
     def file_restarted(self):
         self.fraction = 0.0
         self.bar.setValue(0)
-        self.results[id(self.item)].clear()
+        self.item.segments = []
         if self.shown is self.item:
             self.show_item(self.item)
 
     def file_done(self, segments, error):
         if self.closing:  # всё сохраняет closeEvent
             return
-        self.job.wait()
-        partial = self.job.segments
-        source = self.item.data(0, Qt.UserRole)
-        item, self.item, self.job = self.item, None, None
-        recording, watching = Path(source).parent == paths.RECORDINGS, self.shown is item
-        if watching:
-            self.tidy()
+        job, row, stopping = self.job, self.item, self.stopping
+        self.job, self.item, self.stopping = None, None, ""
+        job.wait()
+        job.deleteLater()
+        if stopping == "stopped":  # Stop останавливает всю очередь, а не один файл
+            for other in self.rows("wait"):
+                other.mark("new", "Waiting")
         self.bar.setValue(0)
-        cancelled = segments is None
-        if cancelled:
-            state, text, message = "stopped", "Stopped", "Stopped"
-            if self.resume:
-                state, text, message = "wait", "Waiting", "Will continue after the recording"
-            elif source in self.drafts:  # черновик полнее, чем недоделанный чистовик
-                message = "Stopped. The draft text is kept"
-            elif files := self.save_partial(partial, Path(source).stem, source):
-                item.setData(0, SAVED, str(files[0]))
-                message = f"Stopped. Text so far is saved: {self.told(files, source)}"
-        elif error:
-            state, text, message = "error", "Error", error
-        elif not segments:
-            state, text, message = "done", "No speech", "No speech found. If it is quiet, turn off Skip silence."
-        else:
-            try:
-                files = self.save(segments, Path(source).stem, source)
-                item.setData(0, SAVED, str(files[0]))
-                if source in self.drafts:
-                    self.drop_draft(source)
-                state, text = "done", "Done"
-                message = f"Done in {export.clock(time.monotonic() - self.started)}. Saved: {self.told(files, source)}"
-            except OSError as e:
-                state, text, message = "error", "Not saved", f"Could not save the transcript: {e}"
-        item.setData(1, Qt.UserRole, state)
-        item.setText(1, text)
-        item.setToolTip(1, message)
+        watching, recording = self.shown is row, row.path.parent == paths.RECORDINGS
+        try:
+            state, text, message = self.file_outcome(row, segments, job.segments, error, stopping)
+        except Exception as e:  # что бы ни случилось, очередь должна идти дальше
+            log.exception("could not save the transcript of %s", row.path)
+            state, text, message = "error", "Not saved", f"Could not save the transcript: {e}"
+        row.mark(state, text, message)
         self.file_status.setText(message)
-        if watching and source in self.drafts:  # чистового текста не вышло, возвращаем черновик
-            self.show_item(item)
+        if watching:
+            self.show_item(row)  # чистового текста не вышло: вернётся черновик
+            self.tidy()
         if recording and not self.recorder and not self.live:
             self.record_status.setText("")  # про чистовой прогон уже написано выше
-        if not cancelled and not self.closing and not self.resume:
-            self.next_file(follow=watching and not recording)  # готовую запись с экрана не убираем
-        self.refresh_buttons()
-        self.resume_queue()
+        self.next_file(follow=watching and not recording)  # готовую запись с экрана не убираем
 
-    def drop_draft(self, source):
+    def file_outcome(self, row, segments, partial, error, stopping):
+        """Сохраняет то, что получилось. Возвращает (состояние, статус строки, сообщение)."""
+        name = row.path.stem
+        if segments is None:
+            if stopping == "wait":
+                return "wait", "Waiting", "Will continue after the recording"
+            if row.draft:  # черновик полнее, чем недоделанный чистовик
+                return "stopped", "Stopped", "Stopped. The draft text is kept"
+            if files := self.save_partial(partial, name, row.path):
+                row.saved = files[0]
+                return "stopped", "Stopped", f"Stopped. Text so far is saved: {self.told(files, row.path)}"
+            return "stopped", "Stopped", "Stopped"
+        if error:
+            return "error", "Error", error
+        if not segments:
+            return "done", "No speech", "No speech found. If it is quiet, turn off Skip silence."
+        files = self.save(segments, name, row.path)
+        row.saved = files[0]
+        self.drop_draft(row)
+        return "done", "Done", f"Done in {export.clock(time.monotonic() - self.started)}. " \
+                               f"Saved: {self.told(files, row.path)}"
+
+    def drop_draft(self, row):
         """Чистовой текст сохранён, черновик больше не нужен. Если его успели поправить руками, не трогаем."""
-        for path, data in self.drafts.pop(source)[1].items():
+        draft, row.draft = row.draft, None
+        for path, data in draft.files.items() if draft else ():
             try:
                 if path.read_bytes() == data:
                     path.unlink()
@@ -943,9 +966,17 @@ class Window(QWidget):
             self.start_record()
 
     def start_record(self):
-        self.record_path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M.wav"))
-        self.recorder = audio.Recorder(self.record_path, self.cfg["source"], self.cfg["mic"],
-                                       self.cfg["speaker"], self)
+        live = self.live_on.isChecked() and bool(self.cfg["model"])
+        if live and self.job and self.item.draft and not self.stopping:
+            self.stopping = "wait"  # чистовой прогон прошлой записи уступает живому тексту новой
+            self.job.cancel()
+        self.live_soon = live and (not self.job or bool(self.stopping))
+        path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M.wav"))
+        row = self.recording = Row(path, "record", "Recording")
+        later = self.rows("run", "wait") if self.live_soon else self.rows("wait")
+        self.queue.insertTopLevelItem(self.queue.indexOfTopLevelItem(later[0]) if later else
+                                      self.queue.topLevelItemCount(), row)
+        self.recorder = audio.Recorder(path, self.cfg["source"], self.cfg["mic"], self.cfg["speaker"], self)
         self.recorder.level.connect(lambda v: self.meter.setValue(int(min(1, v ** 0.5) * 100)))
         self.recorder.elapsed.connect(lambda s: self.clock.setText(export.clock(s)))
         self.recorder.warning.connect(self.record_warning.setText)
@@ -953,30 +984,27 @@ class Window(QWidget):
         self.clock.setText("0:00:00")
         self.record_warning.setText("")
         self.recorder.start()
-        self.live_failed = ""
-        if self.job and self.live_on.isChecked() and self.item.data(0, Qt.UserRole) in self.drafts:
-            self.resume = True  # живой текст новой записи важнее, чистовой прогон прошлой продолжим потом
-            self.job.cancel()
-        if self.live_on.isChecked() and (self.resume or not self.job) and self.cfg["model"]:
-            self.shown = None
-            self.show_segments([], self.record_path.stem)
-            QTimer.singleShot(500, self.start_live)  # файл уже создан
+        if self.live_soon:
+            self.queue.setCurrentItem(row)
+            self.show_item(row)
+            QTimer.singleShot(500, self.start_live)
         else:
             self.record_status.setText("Recording. The text will appear after you stop.")
         self.refresh_buttons()
 
     def start_live(self):
-        if not self.recorder or self.live or (self.job and not self.resume):
+        """Ждёт, пока появится файл записи, найдутся видеокарты и остановится прошлый прогон."""
+        if not self.live_soon:
             return
-        if self.job:  # прошлая запись ещё останавливается
-            QTimer.singleShot(200, self.start_live)
-            return
-        if self.probing or not self.record_path.exists():  # без видеокарты весь текст считал бы процессор
+        if self.probing:  # без видеокарты весь текст считал бы процессор
             self.record_status.setText("Recording. Checking the GPU")
+        if self.job or self.probing or not self.recording.path.exists():
             QTimer.singleShot(200, self.start_live)
             return
-        self.live = engine.LiveJob(self.record_path, self.cfg, self.gpus, self)
-        self.live.segment.connect(self.append_segment)
+        self.live_soon = False
+        row = self.recording
+        self.live = engine.LiveJob(row.path, self.cfg, self.gpus, self)
+        self.live.segment.connect(lambda seg: self.add_segment(row, seg))
         self.live.status.connect(self.record_status.setText)
         self.live.lag.connect(self.live_lag)
         self.live.done.connect(self.live_done)
@@ -994,70 +1022,78 @@ class Window(QWidget):
         if self.closing:  # всё сохраняет closeEvent
             return
         self.recorder.wait()
+        self.recorder.deleteLater()
         self.recorder = None
+        self.live_soon = False
+        self.rec.setEnabled(True)
         self.meter.setValue(0)
+        self.check_sound()  # предупреждения этой записи больше не нужны
         if error:
             self.record_warning.setText(f"Recording failed: {error}")
-        empty = not self.record_path.exists() or self.record_path.stat().st_size <= 44
+        path = self.recording.path
+        empty = not path.exists() or path.stat().st_size <= 44
         if empty:
-            self.record_path.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
         if self.live:
+            self.recording.setText(1, "Finishing")
             self.live.cancel() if empty else self.live.finish()
-        elif not empty:
-            self.queue_recording()
+            self.refresh_buttons()
         else:
-            self.record_status.setText("")
-        self.rec.setEnabled(True)
-        self.refresh_buttons()
-        self.resume_queue()
-
-    def resume_queue(self):
-        if self.resume and not self.recorder and not self.live and not self.job:
-            self.resume = False
-            self.next_file(follow=self.shown is None)
+            self.recording_ready(follow=True)
 
     def live_done(self, segments, error):
         if self.closing:  # всё сохраняет closeEvent
             return
         self.live.wait()
+        self.live.deleteLater()
         self.live = None
-        self.tidy()
-        if self.recorder:  # движок упал посреди записи, сама запись продолжается
-            self.live_failed = error
-            self.record_warning.setText(f"Live text stopped: {error} Recording continues and will be transcribed at the end.")
-        elif not self.record_path.exists():
-            self.record_status.setText("")
-        elif segments is None or error:
-            self.queue_recording()
-        elif segments:
-            try:
-                redo = self.cfg["redo"]
-                files = self.save(segments, self.record_path.stem + (" (draft)" if redo else ""))
-                if redo:
-                    self.drafts[str(self.record_path)] = list(segments), {f: f.read_bytes() for f in files}
-                    self.queue_recording()
-                    self.record_status.setText("Draft saved. Redoing the whole recording for a clean text")
-                else:
-                    item = self.add_files([self.record_path])
-                    item.setData(0, SAVED, str(files[0]))
-                    item.setData(1, Qt.UserRole, "done")
-                    item.setText(1, "Done")
-                    self.results[id(item)] = list(segments)
-                    self.queue.setCurrentItem(item)
-                    self.record_status.setText(f"Saved: {self.told(files)}")
-            except OSError as e:
-                self.record_warning.setText(f"Could not save the transcript: {e}")
-        else:
-            self.record_status.setText("No speech heard. The audio is saved in the recordings folder.")
         self.rec.setEnabled(True)
-        self.refresh_buttons()
-        self.resume_queue()
+        row, redo = self.recording, self.cfg["redo"]
+        if self.shown is row:
+            self.tidy()
+        if self.recorder:  # движок упал посреди записи, сама запись продолжается
+            self.record_warning.setText(f"Live text stopped: {error} Recording continues and will be transcribed at the end.")
+            self.refresh_buttons()
+        elif segments is None or error:
+            self.recording_ready()
+        elif not segments and redo:
+            self.recording_ready("No speech heard so far. Checking the whole recording")
+        elif not segments:
+            self.recording_over("No speech", "No speech heard. The audio is saved in the recordings folder.")
+        else:
+            try:
+                files = self.save(segments, row.path.stem + (" (draft)" if redo else ""))
+                row.draft = Draft(segments, {f: f.read_bytes() for f in files})
+            except Exception as e:
+                log.exception("could not save the live text of %s", row.path)
+                self.record_warning.setText(f"Could not save the live text: {e}")
+                row.draft = Draft(segments, {})
+                return self.recording_ready()
+            if redo:
+                return self.recording_ready("Draft saved. Redoing the whole recording for a clean text")
+            row.draft, row.saved = None, files[0]
+            self.recording_over("Done", f"Saved: {self.told(files)}")
 
-    def queue_recording(self):
-        """Запись распознаётся целиком, как обычный файл."""
-        self.record_status.setText("Recording saved and added to the queue")
-        if not self.closing:
-            self.add_files([self.record_path], start=True)
+    def recording_ready(self, message="Recording saved and added to the queue", follow=False):
+        """Готового текста у записи ещё нет: распознаём её целиком, как обычный файл."""
+        row, self.recording = self.recording, None
+        if row.path.exists():
+            row.segments = []
+            row.mark("wait", "Waiting")
+            self.record_status.setText(message)
+            if self.shown is row:
+                self.show_item(row)
+        else:  # ничего не записалось
+            self.remove_row(row)
+            self.record_status.setText("")
+        self.next_file(follow)
+
+    def recording_over(self, text, message):
+        """Живой текст и есть окончательный."""
+        row, self.recording = self.recording, None
+        row.mark("done", text, message)
+        self.record_status.setText(message)
+        self.next_file()
 
     # ---------- окно ----------
 
@@ -1084,10 +1120,12 @@ class Window(QWidget):
             if worker:
                 worker.stop() if worker is self.recorder else worker.cancel()
                 worker.wait(20000)
-        if self.live:
-            self.save_partial(self.live.segments, self.record_path.stem)
-        source = self.item.data(0, Qt.UserRole) if self.job else None
-        if source and source not in self.drafts:
-            self.save_partial(self.job.segments, Path(source).stem, source)
+        if self.recording:
+            self.save_partial(self.live.segments if self.live else self.recording.segments, self.recording.path.stem)
+        if self.job and not self.item.draft:
+            self.save_partial(self.job.segments, self.item.path.stem, self.item.path)
+        for row in self.rows("run", "wait", "stopped", "new", "error"):
+            if row.draft and not row.draft.files:  # черновик не удалось сохранить сразу
+                self.save_partial(row.draft.segments, row.path.stem)
         keep_awake(False)
         event.accept()
