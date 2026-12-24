@@ -1,0 +1,124 @@
+"""Окно Models: скачать модель или удалить."""
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+
+import models
+import paths
+from widgets import open_path
+
+
+class ModelsDialog(QDialog):
+    changed = Signal()
+
+    def __init__(self, parent, busy):
+        """busy() - идёт ли работа: пока идёт, модели удалять нельзя."""
+        super().__init__(parent)
+        self.busy = busy
+        self.setWindowTitle("Models")
+        self.resize(820, 400)
+        self.download = None
+        box = QVBoxLayout(self)
+        info = QLabel("Models are stored in the models folder next to the program and move with it. "
+                      "You only need the internet to download them. You can also add your own "
+                      "whisper.cpp model in .bin format.")
+        info.setWordWrap(True)
+        box.addWidget(info)
+        self.table = QTreeWidget()
+        self.table.setHeaderLabels(["Model", "Size", "Best for", "Status"])
+        self.table.setRootIsDecorated(False)
+        self.table.header().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.header().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.header().setStretchLastSection(False)
+        self.table.itemSelectionChanged.connect(self.refresh_buttons)
+        box.addWidget(self.table)
+        self.message = QLabel()
+        self.message.setWordWrap(True)
+        box.addWidget(self.message)
+        row = QHBoxLayout()
+        self.get = QPushButton("Download")
+        self.get.clicked.connect(self.toggle_download)
+        self.remove = QPushButton("Delete")
+        self.remove.clicked.connect(self.delete)
+        folder = QPushButton("Open folder")
+        folder.clicked.connect(lambda: open_path(paths.MODELS))
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        for b in (self.get, self.remove, folder):
+            row.addWidget(b)
+        row.addStretch()
+        row.addWidget(close)
+        box.addLayout(row)
+        self.reload()
+
+    def reload(self):
+        selected = self.current()
+        self.table.clear()
+        have = dict(models.installed())
+        for m in models.CATALOG:
+            item = QTreeWidgetItem([m.title, models.human(m.size), m.note, "Installed" if m.file in have else ""])
+            item.setData(0, Qt.UserRole, m.file)
+            self.table.addTopLevelItem(item)
+        for name in have:
+            if name not in models.BY_FILE:
+                size = (paths.MODELS / name).stat().st_size
+                item = QTreeWidgetItem([name, models.human(size), "Added manually", "Installed"])
+                item.setData(0, Qt.UserRole, name)
+                self.table.addTopLevelItem(item)
+        for i in range(self.table.topLevelItemCount()):
+            if self.table.topLevelItem(i).data(0, Qt.UserRole) == selected:
+                self.table.setCurrentItem(self.table.topLevelItem(i))
+        self.refresh_buttons()
+
+    def suggest(self):
+        """Моделей ещё нет: подсказываем, что скачать."""
+        if not self.download and not self.current():
+            self.table.setCurrentItem(self.table.topLevelItem(
+                [m.file for m in models.CATALOG].index(models.PREFERRED)))
+            self.message.setText("There are no models yet. Download one to start. Large v3 Turbo is the best choice, "
+                                 "Small is faster on a computer without a good GPU.")
+
+    def current(self):
+        items = self.table.selectedItems()
+        return items[0].data(0, Qt.UserRole) if items else None
+
+    def refresh_buttons(self):
+        name = self.current()
+        exists = bool(name) and (paths.MODELS / name).exists()
+        self.get.setText("Stop" if self.download else "Download")
+        self.get.setEnabled(bool(self.download) or (name in models.BY_FILE and not exists))
+        self.remove.setEnabled(exists and not self.download and not self.busy())
+
+    def toggle_download(self):
+        if self.download:
+            self.get.setEnabled(False)
+            return self.download.cancel()
+        model = models.BY_FILE[self.current()]
+        self.download = models.Download(model, self)
+        self.download.progress.connect(lambda p: self.message.setText(f"Downloading {model.title}: {p}%"))
+        self.download.done.connect(self.downloaded)
+        self.message.setText(f"Downloading {model.title}")
+        self.download.start()
+        self.refresh_buttons()
+
+    def downloaded(self, error):
+        self.message.setText(error or f"{self.download.model.title} downloaded")
+        self.download.wait()
+        self.download = None
+        self.reload()
+        self.changed.emit()
+
+    def delete(self):
+        name = self.current()
+        if QMessageBox.question(self, "Delete model", f"Delete {name}?") == QMessageBox.Yes:
+            try:
+                (paths.MODELS / name).unlink()
+            except OSError as e:
+                self.message.setText(f"Could not delete: {e}")
+            self.reload()
+            self.changed.emit()
+
+    def stop(self):
+        if self.download:
+            self.download.cancel()
+            self.download.wait(12000)

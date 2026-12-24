@@ -3,14 +3,14 @@ import errno
 import os
 import queue
 import shutil
-import struct
 import threading
 import time
 
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
-RATE = 16000
+from wav import RATE, WavFile
+
 BLOCK = 1600                 # 0,1 с
 BUFFER = 2                   # с звука хранит система, если нам не дали вовремя его забрать
 STALL = 5                    # с без ответа от устройства: считаем его отключённым
@@ -202,55 +202,6 @@ class _Source(threading.Thread):
             out, rest = data[:n], data[n:]
             self.chunks, self.available = ([rest] if len(rest) else []), len(rest)
         return out if len(out) == n else np.pad(out, (0, n - len(out)))
-
-
-class WavFile:
-    """WAV, который остаётся читаемым, даже если программу убили посреди записи.
-    Раз в SYNC секунд звук уходит на сам диск: при отключении света пропадёт только хвост."""
-    SYNC = 10
-
-    def __init__(self, path):
-        self.path = path
-        self.f = open(path, "xb")
-        self.bytes = 0
-        self._header()
-
-    @staticmethod
-    def header(size):
-        return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + size, b"WAVE", b"fmt ", 16,
-                           1, 1, RATE, RATE * 2, 2, 16, b"data", size)
-
-    def _header(self):
-        self.synced = self.bytes
-        self.f.seek(0)
-        self.f.write(self.header(self.bytes))
-        self.f.seek(0, 2)
-        self.f.flush()
-        os.fsync(self.f.fileno())
-
-    def write(self, pcm):
-        self.f.write(pcm.tobytes())
-        self.bytes += pcm.nbytes
-        if self.bytes - self.synced >= self.SYNC * RATE * 2:
-            self._header()
-        else:
-            self.f.flush()
-
-    def close(self):
-        """Не бросает ошибок: на полном диске надо сохранить то, что уже записано."""
-        try:
-            self.f.close()
-        except OSError:
-            pass
-        try:
-            size = (os.path.getsize(self.path) - 44) // 2 * 2
-            if size >= 0:
-                with open(self.path, "r+b") as f:
-                    f.write(self.header(size))
-                    f.flush()
-                    os.fsync(f.fileno())
-        except OSError:
-            pass
 
 
 def explain(error):

@@ -1,7 +1,6 @@
 """Настоящее распознавание. Нужна собранная программа: папка Speechbrew рядом с исходниками
 или путь к ней в переменной SPEECHBREW_BUILD."""
 import os
-import re
 import shutil
 import subprocess
 import time
@@ -15,6 +14,8 @@ from common import HOME, SOURCE, Qt, audio, np, paths
 import devices
 import engine
 import export
+import file_job
+import live_job
 
 BUILD = Path(os.environ.get("SPEECHBREW_BUILD") or SOURCE.parent / "Speechbrew")
 SPEECH = SOURCE / "tests" / "speech_ru.mp3"
@@ -43,7 +44,7 @@ class Engine(unittest.TestCase):
         return out
 
     def file(self, path, **cfg):
-        job = engine.FileJob(path, {**self.cfg, **cfg}, self.gpus)
+        job = file_job.FileJob(path, {**self.cfg, **cfg}, self.gpus)
         out = self.run_job(job)
         job.wait(150000)
         self.assertEqual(out[0][1], "")
@@ -81,7 +82,7 @@ class Engine(unittest.TestCase):
             pcm = np.frombuffer(f.readframes(10 ** 9), np.int16)
         path = HOME / "live.wav"
         wav = audio.WavFile(path)
-        job = engine.LiveJob(path, self.cfg, self.gpus)
+        job = live_job.LiveJob(path, self.cfg, self.gpus)
         out = self.run_job(job)
         for i in range(0, len(pcm), 1600):
             wav.write(pcm[i:i + 1600])
@@ -96,8 +97,8 @@ class Engine(unittest.TestCase):
     def test_damaged_model(self):
         (paths.MODELS / "cut.bin").write_bytes((paths.MODELS / MODEL).read_bytes()[:50_000_000])
         switched = []
-        for job in (engine.FileJob(SPEECH, {**self.cfg, "model": "cut.bin"}, self.gpus),
-                    engine.LiveJob(SPEECH, {**self.cfg, "model": "cut.bin"}, self.gpus)):
+        for job in (file_job.FileJob(SPEECH, {**self.cfg, "model": "cut.bin"}, self.gpus),
+                    live_job.LiveJob(SPEECH, {**self.cfg, "model": "cut.bin"}, self.gpus)):
             job.status.connect(switched.append, Qt.DirectConnection)
             out = self.run_job(job)
             job.wait(60000)
@@ -107,7 +108,7 @@ class Engine(unittest.TestCase):
     def test_broken_file(self):
         bad = HOME / "bad.mp3"
         bad.write_bytes(b"garbage" * 500)
-        job = engine.FileJob(bad, self.cfg, self.gpus)
+        job = file_job.FileJob(bad, self.cfg, self.gpus)
         out = self.run_job(job)
         job.wait(30000)
         self.assertIn("Could not read the file", out[0][1])

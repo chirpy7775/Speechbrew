@@ -1,0 +1,599 @@
+"""Окно программы: очередь файлов и запись."""
+import logging
+import os
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (
+    QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QSplitter, QTabWidget,
+    QVBoxLayout, QWidget)
+
+import audio
+import devices
+import export
+import file_job
+import live_job
+import paths
+from models_dialog import ModelsDialog
+from progress import Progress
+from queue_list import QueueList, Row
+from saving import Draft, Saver
+from settings import Settings
+from settings_tab import SettingsTab
+from transcript_panel import TranscriptPanel
+from wav import HEADER
+from widgets import Note, keep_awake, open_path, red_dot, set_danger
+
+log = logging.getLogger("window")
+
+MEDIA = {"." + e for e in (
+    "mp3 wav m4a aac ogg oga opus flac wma amr aiff aif ac3 mka caf "
+    "mp4 mkv avi mov webm wmv flv m4v mpg mpeg ts mts m2ts 3gp ogv vob").split()}
+
+STYLE = """
+QWidget { font-size: 10pt; }
+QPushButton { padding: 6px 14px; }
+QComboBox { padding: 4px 8px; }
+QPushButton#main { background: #2f6fde; color: white; border: none; border-radius: 6px; padding: 9px 20px; font-weight: 600; }
+QPushButton#main:hover { background: #3f7df0; }
+QPushButton#main:disabled { background: #8a94a6; color: #e4e7ec; }
+QPushButton#main[danger="true"] { background: #cf3b3b; }
+QPushButton#main[danger="true"]:hover { background: #e04a4a; }
+QPushButton#rec { padding: 9px 20px; font-weight: 600; }
+QPushButton#rec[danger="true"] { background: #cf3b3b; color: white; border: none; border-radius: 6px; }
+QPushButton#rec[danger="true"]:hover { background: #e04a4a; }
+QLabel#clock { font-size: 15pt; font-weight: 600; }
+QLabel#section { font-size: 11pt; font-weight: 600; }
+QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
+QLabel#warn { color: #d9822b; }
+"""
+
+
+class Window(QWidget):
+    """Движок один: он занят либо файлом (job), либо живым текстом (live). Живой текст важнее.
+    Что делать дальше, всегда решает next_file."""
+    gpus_found = Signal(object)
+    folder_scanned = Signal(object, bool)
+
+    def __init__(self):
+        super().__init__()
+        self.cfg = Settings()
+        self.saver = Saver(self.cfg)
+        self.gpus, self.probing = [], True   # видеокарты ещё ищутся
+        self.job = self.item = None          # распознавание файла и его строка
+        self.stopping = ""                   # распознавание останавливают, строка перейдёт в это состояние
+        self.recorder = self.live = None     # запись и живой текст
+        self.recording = None                # строка записи, пока не решено, что с ней делать дальше
+        self.live_soon = False               # живой текст вот-вот начнётся, движок не занимать
+        self.shown = None                    # строка очереди, чей текст показан
+        self.closing = False
+
+        self.setWindowTitle(f"Speechbrew {paths.VERSION}")
+        icon = Path(__file__).with_name("icon.png")
+        if icon.exists():
+            self.setWindowIcon(QIcon(str(icon)))
+        self.setStyleSheet(STYLE)
+        self.setAcceptDrops(True)
+        self.resize(1040, 680)
+        self.settings = SettingsTab(self.cfg)
+        self.panel = TranscriptPanel(self.cfg)
+        self.models_dialog = ModelsDialog(self, self.busy)
+        self._build()
+
+        self.settings.models_asked.connect(self.show_models)
+        self.settings.sound_changed.connect(self.check_sound)
+        self.panel.folder_asked.connect(self.open_transcripts)
+        self.models_dialog.changed.connect(self.models_changed)
+        self.gpus_found.connect(self.set_gpus)
+        self.folder_scanned.connect(self.add_found)
+        self.check_sound()
+        self.refresh_buttons()
+        threading.Thread(target=lambda: self.gpus_found.emit(devices.find_gpus()), daemon=True).start()
+
+    # ---------- построение ----------
+
+    def _build(self):
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._queue_tab(), "Queue")
+        self.tabs.addTab(self.settings, "Settings")
+        split = QSplitter()
+        split.addWidget(self.tabs)
+        split.addWidget(self.panel)
+        split.setSizes([430, 610])
+        split.setChildrenCollapsible(False)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(10)
+        root.addWidget(split, 1)
+
+    def _queue_tab(self):
+        tab = QWidget()
+        box = QVBoxLayout(tab)
+        hint = QLabel("Drop video, audio or a whole folder here")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setMinimumHeight(44)
+        box.addWidget(hint)
+        self.queue = QueueList()
+        self.queue.row_chosen.connect(self.show_row)
+        self.queue.transcribe_asked.connect(self.transcribe)
+        box.addWidget(self.queue, 1)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        self.bar.setMaximumHeight(8)
+        box.addWidget(self.bar)
+        self.file_status = Note()
+        box.addWidget(self.file_status)
+        row = QHBoxLayout()
+        add = QPushButton("Add…")
+        add.clicked.connect(self.choose_files)
+        remove = QPushButton("Remove")
+        remove.setToolTip("Removes the row from the queue. Files stay on the disk.")
+        remove.clicked.connect(self.remove_files)
+        self.go = QPushButton("Start")
+        self.go.setObjectName("main")
+        self.go.clicked.connect(self.toggle_queue)
+        row.addWidget(add)
+        row.addWidget(remove)
+        row.addStretch()
+        row.addWidget(self.go)
+        box.addLayout(row)
+
+        line = QFrame()
+        line.setFrameShape(QFrame.HLine)
+        line.setFrameShadow(QFrame.Sunken)
+        box.addWidget(line)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self.rec = QPushButton()
+        self.rec.setObjectName("rec")
+        self.dot = red_dot()
+        self.rec.clicked.connect(self.toggle_record)
+        self.clock = QLabel("0:00:00")
+        self.clock.setObjectName("clock")
+        self.meter = QProgressBar()
+        self.meter.setRange(0, 100)
+        self.meter.setTextVisible(False)
+        self.meter.setMaximumHeight(8)
+        row.addWidget(self.rec)
+        row.addWidget(self.clock)
+        row.addWidget(self.meter, 1)
+        box.addLayout(row)
+        self.record_source = QLabel()        # что именно пишется, чтобы не записать лекцию не оттуда
+        box.addWidget(self.record_source)
+        self.record_status = Note()
+        box.addWidget(self.record_status)
+        self.record_warning = Note("warn")
+        box.addWidget(self.record_warning)
+        return tab
+
+    # ---------- модели, видеокарты, звук ----------
+
+    def changeEvent(self, event):
+        # модель могли положить в папку, пока окно было неактивно
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.settings.refresh_models()
+        super().changeEvent(event)
+
+    def show_models(self):
+        self.settings.refresh_models()
+        self.models_dialog.reload()
+        self.models_dialog.show()
+        self.models_dialog.raise_()
+
+    def ask_model(self):
+        self.show_models()
+        self.models_dialog.suggest()
+
+    def models_changed(self):
+        self.settings.refresh_models()
+        if self.cfg["model"]:
+            self.next_file()
+
+    def set_gpus(self, gpus):
+        self.gpus, self.probing = gpus, False
+        self.settings.show_gpus(gpus)
+        self.next_file()
+
+    def check_sound(self):
+        self.record_source.setText(self.settings.source.currentText())
+        if not self.recorder:
+            self.record_warning.setText(self.settings.sound_problem())
+
+    def busy(self):
+        return bool(self.job or self.recorder or self.live)
+
+    def refresh_buttons(self):
+        can_start = self.queue.rows("new", "wait", "stopped") and not (self.live or self.live_soon or self.probing)
+        self.go.setText("Stop" if self.job else "Start")
+        set_danger(self.go, bool(self.job))
+        self.go.setEnabled(not self.stopping if self.job else bool(can_start))
+        self.rec.setText("Stop recording" if self.recorder else
+                         "Don't wait, transcribe later" if self.live else "Record")
+        self.rec.setIcon(QIcon() if self.recorder or self.live else self.dot)
+        set_danger(self.rec, bool(self.recorder))
+        self.settings.lock(bool(self.recorder or self.live))
+        keep_awake(self.busy())
+
+    # ---------- текст ----------
+
+    def show_row(self, row):
+        self.shown = row
+        if row.draft and not (row is self.item and row.segments):  # чистового текста ещё нет
+            self.panel.show_segments(row.draft.segments, f"{row.path.name} (draft)")
+        else:
+            self.panel.show_segments(row.segments, row.path.name)
+
+    def add_segment(self, row, seg):
+        """Очередная фраза этой строки."""
+        if self.shown is row:
+            self.panel.show_segments(row.segments, row.path.name)  # до сих пор на экране мог быть черновик
+            self.panel.append(seg)                                 # дописывает в тот же список
+        else:
+            row.segments.append(seg)
+
+    def open_transcripts(self):
+        text = self.shown.transcript() if self.shown else None
+        open_path(text.parent if text else paths.TRANSCRIPTS)
+
+    # ---------- очередь файлов ----------
+
+    def add_files(self, files, start=False):
+        """Папки просматриваются в фоне: они бывают огромными."""
+        files = [Path(f) for f in files]
+        folders = [f for f in files if f.is_dir()]
+        if folders:
+            self.file_status.setText("Looking for media files in the folder")
+            threading.Thread(target=self._scan, args=(folders, start), daemon=True).start()
+        added = [Row(f, "wait" if start or self.job else "new") for f in files if f not in folders]
+        if added:
+            self.queue.addTopLevelItems(added)
+            self.tabs.setCurrentIndex(0)
+        if start:
+            self.next_file()
+        self.refresh_buttons()
+
+    def _scan(self, folders, start):
+        found = []
+        for folder in folders:
+            for where, _, names in os.walk(folder):
+                if self.closing:
+                    return
+                found += [os.path.join(where, n) for n in names if os.path.splitext(n)[1].lower() in MEDIA]
+        self.folder_scanned.emit(sorted(found), start)
+
+    def add_found(self, found, start):
+        if not self.job:
+            self.file_status.setText(f"Added {len(found)} files" if found else "No video or audio in this folder")
+        self.add_files(found, start)
+
+    def choose_files(self):
+        pattern = " ".join("*" + e for e in sorted(MEDIA))
+        folder = self.cfg["folder"]
+        if not Path(folder or "?").is_dir():
+            folder = QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
+        files, _ = QFileDialog.getOpenFileNames(self, "Add files", folder,
+                                                f"Video and audio ({pattern});;All files (*)",
+                                                options=QFileDialog.HideNameFilterDetails)
+        if files:
+            self.cfg.put("folder", str(Path(files[0]).parent))
+            self.add_files(files)
+
+    def remove_files(self):
+        for row in self.queue.selectedItems():
+            if row.state not in ("run", "record"):
+                self.remove_row(row)
+        self.refresh_buttons()
+
+    def remove_row(self, row):
+        if self.shown is row:
+            self.shown = None
+            self.panel.clear()
+        self.queue.drop(row)
+
+    def toggle_queue(self):
+        if self.job:
+            self.stopping = "stopped"
+            self.job.cancel()
+            self.refresh_buttons()
+        else:
+            self.transcribe(self.queue.rows("new", "stopped"))
+
+    def transcribe(self, rows):
+        for row in rows:
+            row.mark("wait", "Waiting")
+        self.next_file(follow=True)
+
+    def next_file(self, follow=False):
+        """Берёт в работу первую ждущую строку, если движок свободен. Звать можно в любой момент.
+        follow: показать её текст. Иначе на экране остаётся то, что читает пользователь."""
+        rows = self.queue.rows("wait")
+        if rows and not self.job:
+            if self.live or self.live_soon:  # живой текст важнее, продолжит live_done
+                self.file_status.setText("Files will be transcribed after the recording")
+            elif self.probing:  # продолжит set_gpus
+                self.file_status.setText("Checking the GPU")
+            elif not self.cfg["model"]:  # продолжит models_changed
+                self.file_status.setText("Download a model, then transcription will start")
+                self.ask_model()
+            else:
+                self.start_file(rows[0], follow or not self.shown)
+        self.refresh_buttons()
+
+    def start_file(self, row, follow):
+        self.item = row
+        row.mark("run", "Running")
+        row.segments = []
+        if follow:
+            self.queue.setCurrentItem(row)
+        if follow or self.shown is row:
+            self.show_row(row)
+        self.progress = Progress()
+        self.job = file_job.FileJob(row.path, self.cfg, self.gpus, self)
+        self.job.segment.connect(self.file_segment)
+        self.job.progress.connect(self.file_progress)
+        self.job.status.connect(self.file_stage)
+        self.job.restarted.connect(self.file_restarted)
+        self.job.done.connect(self.file_done)
+        self.job.start()
+
+    def file_segment(self, seg):
+        self.add_segment(self.item, seg)
+
+    def file_stage(self, text):
+        self.progress.enter(text)
+        self.file_status.setText(text)
+
+    def file_progress(self, fraction):
+        self.file_status.setText(self.progress.update(fraction))
+        self.bar.setValue(int(self.progress.fraction * 1000))
+        self.item.setText(1, f"{int(self.progress.fraction * 100)}%")
+
+    def file_restarted(self):
+        self.progress.fraction = 0.0
+        self.bar.setValue(0)
+        self.item.segments = []
+        if self.shown is self.item:
+            self.show_row(self.item)
+
+    def file_done(self, segments, error):
+        if self.closing:  # всё сохраняет closeEvent
+            return
+        job, row, stopping = self.job, self.item, self.stopping
+        self.job, self.item, self.stopping = None, None, ""
+        job.wait()
+        job.deleteLater()
+        if stopping == "stopped":  # Stop останавливает всю очередь, а не один файл
+            for other in self.queue.rows("wait"):
+                other.mark("new", "Waiting")
+        self.bar.setValue(0)
+        watching, recording = self.shown is row, row.path.parent == paths.RECORDINGS
+        try:
+            state, text, message = self.file_outcome(row, segments, job.segments, error, stopping)
+        except Exception as e:  # что бы ни случилось, очередь должна идти дальше
+            log.exception("could not save the transcript of %s", row.path)
+            state, text, message = "error", "Not saved", f"Could not save the transcript: {e}"
+        row.mark(state, text, message)
+        self.file_status.setText(message)
+        if watching:
+            self.show_row(row)  # чистового текста не вышло: вернётся черновик
+            self.panel.tidy()
+        if recording and not self.recorder and not self.live:
+            self.record_status.setText("")  # про чистовой прогон уже написано выше
+        self.next_file(follow=watching and not recording)  # готовую запись с экрана не убираем
+
+    def file_outcome(self, row, segments, partial, error, stopping):
+        """Сохраняет то, что получилось. Возвращает (состояние, статус строки, сообщение)."""
+        name = row.path.stem
+        if segments is None:
+            if stopping == "wait":
+                return "wait", "Waiting", "Will continue after the recording"
+            if row.draft:  # черновик полнее, чем недоделанный чистовик
+                return "stopped", "Stopped", "Stopped. The draft text is kept"
+            if files := self.saver.save_partial(partial, name, row.path):
+                row.saved = files[0]
+                return "stopped", "Stopped", f"Stopped. Text so far is saved: {self.saver.told(files, row.path)}"
+            return "stopped", "Stopped", "Stopped"
+        if error:
+            return "error", "Error", error
+        if not segments:
+            return "done", "No speech", "No speech found. If it is quiet, turn off Skip silence."
+        files = self.saver.save(segments, name, row.path)
+        row.saved = files[0]
+        if row.draft:
+            row.draft.discard()
+            row.draft = None
+        return "done", "Done", f"Done in {self.progress.spent()}. Saved: {self.saver.told(files, row.path)}"
+
+    # ---------- запись ----------
+
+    def toggle_record(self):
+        if self.recorder:
+            self.rec.setEnabled(False)
+            self.recorder.stop()
+        elif self.live:
+            self.rec.setEnabled(False)
+            self.live.cancel()
+        else:
+            self.start_record()
+
+    def start_record(self):
+        live = self.cfg["live"] and bool(self.cfg["model"])
+        if live and self.job and self.item.draft and not self.stopping:
+            self.stopping = "wait"  # чистовой прогон прошлой записи уступает живому тексту новой
+            self.job.cancel()
+        self.live_soon = live and (not self.job or bool(self.stopping))
+        path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M.wav"))
+        row = self.recording = Row(path, "record", "Recording")
+        self.queue.put_before(("run", "wait") if self.live_soon else ("wait",), row)
+        self.recorder = audio.Recorder(path, self.cfg["source"], self.cfg["mic"], self.cfg["speaker"], self)
+        self.recorder.level.connect(self.record_level)
+        self.recorder.elapsed.connect(self.record_time)
+        self.recorder.warning.connect(self.record_warning.setText)
+        self.recorder.done.connect(self.record_done)
+        self.clock.setText("0:00:00")
+        self.record_warning.setText("")
+        self.recorder.start()
+        if self.live_soon:
+            self.queue.setCurrentItem(row)
+            self.show_row(row)
+            QTimer.singleShot(500, self.start_live)
+        else:
+            self.record_status.setText("Recording. The text will appear after you stop.")
+        self.refresh_buttons()
+
+    def record_level(self, peak):
+        self.meter.setValue(int(min(1, peak ** 0.5) * 100))  # корень, чтобы была видна и тихая речь
+
+    def record_time(self, sec):
+        self.clock.setText(export.clock(sec))
+
+    def start_live(self):
+        """Ждёт, пока появится файл записи, найдутся видеокарты и остановится прошлый прогон."""
+        if not self.live_soon:
+            return
+        if self.probing:  # без видеокарты весь текст считал бы процессор
+            self.record_status.setText("Recording. Checking the GPU")
+        if self.job or self.probing or not self.recording.path.exists():
+            QTimer.singleShot(200, self.start_live)
+            return
+        self.live_soon = False
+        self.live = live_job.LiveJob(self.recording.path, self.cfg, self.gpus, self)
+        self.live.segment.connect(self.live_segment)
+        self.live.status.connect(self.record_status.setText)
+        self.live.lag.connect(self.live_lag)
+        self.live.done.connect(self.live_done)
+        self.live.start()
+        self.refresh_buttons()
+
+    def live_segment(self, seg):
+        self.add_segment(self.recording, seg)
+
+    def live_lag(self, sec):
+        if self.recorder:
+            self.record_status.setText(f"Listening, text is {int(sec)} s behind" if sec > 30 else
+                                       "Listening, new text every 10 seconds")
+        else:
+            self.record_status.setText(f"Finishing the last {int(sec)} s")
+
+    def record_done(self, error):
+        if self.closing:  # всё сохраняет closeEvent
+            return
+        self.recorder.wait()
+        self.recorder.deleteLater()
+        self.recorder = None
+        self.live_soon = False
+        self.rec.setEnabled(True)
+        self.meter.setValue(0)
+        self.check_sound()  # предупреждения этой записи больше не нужны
+        if error:
+            self.record_warning.setText(f"Recording failed: {error}")
+        path = self.recording.path
+        empty = not path.exists() or path.stat().st_size <= HEADER
+        if empty:
+            path.unlink(missing_ok=True)
+        if self.live:
+            self.recording.setText(1, "Finishing")
+            if empty:
+                self.live.cancel()
+            else:
+                self.live.finish()
+            self.refresh_buttons()
+        else:
+            self.recording_ready(follow=True)
+
+    def live_done(self, segments, error):
+        if self.closing:  # всё сохраняет closeEvent
+            return
+        self.live.wait()
+        self.live.deleteLater()
+        self.live = None
+        self.rec.setEnabled(True)
+        row, redo = self.recording, self.cfg["redo"]
+        if self.shown is row:
+            self.panel.tidy()
+        if self.recorder:  # движок упал посреди записи, сама запись продолжается
+            self.record_warning.setText(f"Live text stopped: {error} Recording continues and will be transcribed at the end.")
+            self.refresh_buttons()
+        elif segments is None or error:
+            self.recording_ready()
+        elif not segments and redo:
+            self.recording_ready("No speech heard so far. Checking the whole recording")
+        elif not segments:
+            self.recording_over("No speech", "No speech heard. The audio is saved in the recordings folder.")
+        else:
+            try:
+                files = self.saver.save(segments, row.path.stem + (" (draft)" if redo else ""))
+                row.draft = Draft(segments, {f: f.read_bytes() for f in files})
+            except Exception as e:
+                log.exception("could not save the live text of %s", row.path)
+                self.record_warning.setText(f"Could not save the live text: {e}")
+                row.draft = Draft(segments)
+                return self.recording_ready()
+            if redo:
+                return self.recording_ready("Draft saved. Redoing the whole recording for a clean text")
+            row.draft, row.saved = None, files[0]
+            self.recording_over("Done", f"Saved: {self.saver.told(files)}")
+
+    def recording_ready(self, message="Recording saved and added to the queue", follow=False):
+        """Готового текста у записи ещё нет: распознаём её целиком, как обычный файл."""
+        row, self.recording = self.recording, None
+        if row.path.exists():
+            row.segments = []
+            row.mark("wait", "Waiting")
+            self.record_status.setText(message)
+            if self.shown is row:
+                self.show_row(row)
+        else:  # ничего не записалось
+            self.remove_row(row)
+            self.record_status.setText("")
+        self.next_file(follow)
+
+    def recording_over(self, text, message):
+        """Живой текст и есть окончательный."""
+        row, self.recording = self.recording, None
+        row.mark("done", text, message)
+        self.record_status.setText(message)
+        self.next_file()
+
+    # ---------- окно ----------
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        event.acceptProposedAction()
+        self.add_files([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
+
+    def closeEvent(self, event):
+        if self.busy():
+            text = "Transcription is still running. Stop it and exit? The text so far will be saved."
+            if self.recorder:
+                text = "Recording is in progress. Stop it and exit? The audio and the text so far will be saved."
+            if QMessageBox.question(self, "Exit", text) != QMessageBox.Yes:
+                return event.ignore()
+        self.closing = True
+        self.models_dialog.stop()
+        if self.recorder:
+            self.recorder.stop()
+            self.recorder.wait(20000)
+        for job in (self.live, self.job):
+            if job:
+                job.cancel()
+                job.wait(20000)
+        if self.recording:
+            self.saver.save_partial(self.live.segments if self.live else self.recording.segments, self.recording.path.stem)
+        if self.job and not self.item.draft:
+            self.saver.save_partial(self.job.segments, self.item.path.stem, self.item.path)
+        for row in self.queue.rows("run", "wait", "stopped", "new", "error"):
+            if row.draft and not row.draft.files:  # черновик не удалось сохранить сразу
+                self.saver.save_partial(row.draft.segments, row.path.stem)
+        keep_awake(False)
+        event.accept()

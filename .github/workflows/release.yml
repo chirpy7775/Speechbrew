@@ -124,7 +124,7 @@ jobs:
           $lesson = Join-Path $env:RUNNER_TEMP 'Мои лекции'
           Set-Content "$home_\transcriptions\old.txt" 'old transcript'
           $old = Get-ChildItem "$home_\models", "$home_\data\settings.json", "$home_\transcriptions", $lesson -File -Recurse | Get-FileHash
-          Set-Content "$home_\app\ui.py" 'raise SystemExit("old version")'
+          Set-Content "$home_\app\window.py" 'raise SystemExit("old version")'
           & Speechbrew\runtime\python\python.exe -X utf8 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); print([n for n in z.namelist() if '/models/' in n], '%.0f MB' % (sum(i.compress_size for i in z.infolist()) / 1e6)); z.extractall(sys.argv[2])" $zip $parent
           if ($LASTEXITCODE) { exit 1 }
           foreach ($f in $old) { if ((Get-FileHash $f.Path).Hash -ne $f.Hash) { throw "changed by the update: $($f.Path)" } }

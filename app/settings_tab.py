@@ -1,0 +1,180 @@
+"""Вкладка Settings. Каждое изменение сразу попадает в настройки, остальная программа читает их оттуда."""
+import threading
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+import audio
+import engine
+import models
+import paths
+from settings import LANGUAGES
+from widgets import Choice, open_path
+
+
+class SettingsTab(QScrollArea):
+    models_asked = Signal()
+    sound_changed = Signal()                  # другой источник записи или список устройств
+    _devices_found = Signal(object, object, str)
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.gpus = []
+        self.recording = False
+        self.known_models = None
+        self.sound_error, self.no_mic = "", False
+        self.setFrameShape(QFrame.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tab = QWidget()
+        self.box = QVBoxLayout(tab)
+        self._build_recognition()
+        self.box.addSpacing(12)
+        self._build_recording()
+        self.box.addStretch()
+        self.setWidget(tab)
+
+        self.refresh_models()
+        self._show_devices("Auto (looking for a GPU)")
+        self._devices_found.connect(self._show_sound)
+        self._refresh_sound()
+
+    # ---------- построение ----------
+
+    def _build_recognition(self):
+        form = self._section("Recognition")
+        self.model = self._choice("model")
+        manage = QPushButton("Models…")
+        manage.clicked.connect(self.models_asked)
+        row = QHBoxLayout()
+        row.addWidget(self.model, 1)
+        row.addWidget(manage)
+        self._field(form, "Model", row)
+        self._field(form, "Speech language", self._choice("language", LANGUAGES))
+        self.device = self._choice("device")
+        self._field(form, "Run on", self.device)
+        self._field(form, "Mode", self._choice("accurate", [("Accurate", True), ("Fast", False)]))
+        self._check("Skip silence", "skip_silence",
+                    "Prevents made-up text in pauses. Turn it off if very quiet speech goes missing.")
+        self._check("Save transcripts next to the files", "beside",
+                    "When off, transcripts go to the transcriptions folder of the program. "
+                    "Existing files are never overwritten: a number is added to the new name.")
+
+    def _build_recording(self):
+        form = self._section("Recording")
+        self.source = self._choice("source", [("Microphone and computer audio", "both"), ("Microphone only", "mic"),
+                                              ("Computer audio only", "desktop")])
+        self.source.currentIndexChanged.connect(self._source_changed)
+        self._field(form, "Source", self.source)
+        self.mic = self._choice("mic")
+        self._field(form, "Microphone", self.mic)
+        self.speaker = self._choice("speaker")
+        self._field(form, "Computer audio", self.speaker)
+        self.live = self._check("Show text while recording", "live",
+                                "New text appears every 10 seconds. "
+                                "When off, the recording is transcribed in full after you stop.")
+        self.redo = self._check("Redo the whole recording when it ends", "redo",
+                                "Live text is made in 10-second pieces, so sentences may break in two. After you stop, "
+                                "the whole recording is transcribed again and the clean text replaces the draft.")
+        self.live.toggled.connect(self._refresh)
+        row = QHBoxLayout()
+        self.rescan = QPushButton("Refresh devices")
+        self.rescan.clicked.connect(self._refresh_sound)
+        folder = QPushButton("Open recordings")
+        folder.clicked.connect(lambda: open_path(paths.RECORDINGS))
+        row.addWidget(self.rescan)
+        row.addWidget(folder)
+        row.addStretch()
+        self.box.addLayout(row)
+
+    def _section(self, title):
+        label = QLabel(title)
+        label.setObjectName("section")
+        self.box.addWidget(label)
+        form = QFormLayout()
+        self.box.addLayout(form)
+        return form
+
+    def _field(self, form, title, field):
+        label = QLabel(title)
+        label.setMinimumWidth(110)       # поля в обоих разделах начинаются на одной линии
+        form.addRow(label, field)
+
+    def _choice(self, key, rows=()):
+        choice = Choice()
+        choice.fill(rows, self.cfg[key])
+        choice.currentIndexChanged.connect(lambda: self.cfg.put(key, choice.currentData()))
+        return choice
+
+    def _check(self, title, key, hint):
+        check = QCheckBox(title)
+        check.setToolTip(hint)
+        check.setChecked(self.cfg[key])
+        check.toggled.connect(lambda on: self.cfg.put(key, on))
+        self.box.addWidget(check)
+        return check
+
+    # ---------- модели и видеокарты ----------
+
+    def refresh_models(self):
+        """Модель могли скачать, удалить или положить в папку руками."""
+        have = models.installed()
+        if have == self.known_models:
+            return
+        self.known_models = have
+        names = [file for file, _ in have]
+        current = self.cfg["model"]
+        if current not in names:
+            current = models.PREFERRED if models.PREFERRED in names else (names[-1] if names else "")
+            self.cfg.put("model", current)
+        self.model.fill([(title, file) for file, title in have] or [("No models", "")], current)
+
+    def show_gpus(self, gpus):
+        self.gpus = gpus
+        auto = engine.pick_gpu("auto", gpus)
+        self._show_devices(f"Auto ({next((g['name'] for g in gpus if g['index'] == auto), 'CPU')})")
+
+    def _show_devices(self, auto):
+        self.device.fill([(auto, "auto"), ("CPU", "cpu")] + [(g["name"], f"gpu:{g['index']}") for g in self.gpus],
+                         self.cfg["device"])
+
+    # ---------- звук ----------
+
+    def _refresh_sound(self):
+        def work():
+            try:
+                self._devices_found.emit(*audio.list_devices(), "")
+            except Exception as e:
+                self._devices_found.emit([], [], str(e))
+        self.rescan.setEnabled(False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_sound(self, mics, speakers, error):
+        self.mic.fill([("Default", "")] + [(name, i) for i, name in mics], self.cfg["mic"])
+        self.speaker.fill([("Default", "")] + [(name, i) for i, name in speakers], self.cfg["speaker"])
+        self.sound_error, self.no_mic = error, not mics
+        self._refresh()
+        self.sound_changed.emit()
+
+    def sound_problem(self):
+        missing = self.no_mic and self.cfg["source"] != "desktop"
+        return self.sound_error or ("No microphone found" if missing else "")
+
+    def _source_changed(self):
+        self._refresh()
+        self.sound_changed.emit()
+
+    def lock(self, recording):
+        """Пока идёт запись, менять её источник нельзя."""
+        self.recording = recording
+        self._refresh()
+
+    def _refresh(self):
+        free, source = not self.recording, self.cfg["source"]
+        for widget in (self.source, self.rescan, self.live):
+            widget.setEnabled(free)
+        self.redo.setEnabled(free and self.cfg["live"])  # без живого текста запись и так распознаётся целиком
+        self.mic.setEnabled(free and source != "desktop")
+        self.speaker.setEnabled(free and source != "mic")

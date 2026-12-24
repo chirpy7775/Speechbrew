@@ -44,7 +44,7 @@ def find_gpus():
     try:
         out = subprocess.run([sys.executable, "-E", "-s", __file__], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60,
-                             creationflags=0x08000000 if WINDOWS else 0).stdout
+                             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0).stdout
         return [g for g in json.loads(out.decode("ascii").strip().splitlines()[-1]) if not g["software"]]
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return []

@@ -8,7 +8,7 @@ from pathlib import Path
 import common
 from common import HOME, SOURCE, paths, until
 
-import ui
+import window
 
 BUILD = Path(os.environ.get("SPEECHBREW_BUILD") or SOURCE.parent / "Speechbrew")
 
@@ -21,7 +21,7 @@ class FirstStart(unittest.TestCase):
         lesson = HOME / "занятие"
         lesson.mkdir()
         shutil.copy(SOURCE / "tests" / "speech_ru.mp3", lesson)
-        w = ui.Window()
+        w = window.Window()
         w.show()
         w.add_files([lesson / "speech_ru.mp3"], start=True)
         dialog = w.models_dialog

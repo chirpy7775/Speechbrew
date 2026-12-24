@@ -38,8 +38,8 @@ def main():
         QMessageBox.critical(None, "Speechbrew", problem)
         return 1
 
-    import ui
-    window = ui.Window()
+    from window import Window
+    window = Window()
     window.show()
     window.add_files([a for a in sys.argv[1:] if os.path.exists(a)], start=True)
     if not window.cfg["model"]:
