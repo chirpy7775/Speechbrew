@@ -151,6 +151,20 @@ class App(unittest.TestCase):
         self.assertEqual(w.save([(0, 1, "а")], "Лекция"), ["Лекция (2).txt", "Лекция (2).srt"])
         self.assertEqual((paths.TRANSCRIPTS / "Лекция.txt").read_text("utf-8"), "старое")
 
+    def test_first_start_offers_a_model(self):
+        small = paths.MODELS / "ggml-small-q5_1.bin"
+        small.unlink()
+        w = self.window()
+        w.add_files([HOME / "lecture.mp3"], start=True)
+        self.assertTrue(w.models_dialog.isVisible())
+        self.assertEqual(w.models_dialog.current(), ui.models.PREFERRED)
+        self.assertTrue(w.models_dialog.get.isEnabled())
+        self.assertIsNone(w.job)
+        small.write_bytes(b"x")
+        w.models_dialog.changed.emit()  # модель скачалась
+        self.assertTrue(until(lambda: len(w.segments) == 2, 5))
+        w.models_dialog.close()
+
     def test_added_model_appears(self):
         w = self.window()
         mine = paths.MODELS / "mine.bin"

@@ -123,6 +123,14 @@ class ModelsDialog(QDialog):
                 self.table.setCurrentItem(self.table.topLevelItem(i))
         self.refresh_buttons()
 
+    def suggest(self):
+        """Моделей ещё нет: подсказываем, что скачать."""
+        if not self.download and not self.current():
+            self.table.setCurrentItem(self.table.topLevelItem(
+                [m.file for m in models.CATALOG].index(models.PREFERRED)))
+            self.message.setText("There are no models yet. Download one to start. Large v3 Turbo is the best choice, "
+                                 "Small is faster on a computer without a good GPU.")
+
     def current(self):
         items = self.table.selectedItems()
         return items[0].data(0, Qt.UserRole) if items else None
@@ -181,6 +189,7 @@ class Window(QWidget):
         self.shown = None                    # строка очереди, чей текст показан
         self.results = {}                    # id(строки) -> сегменты
         self.closing = False
+        self.waits_for_model = None          # что запустить, когда скачается первая модель
 
         self.setWindowTitle(f"Speechbrew {paths.VERSION}")
         icon = Path(__file__).with_name("icon.png")
@@ -205,7 +214,7 @@ class Window(QWidget):
         root.addWidget(split, 1)
 
         self.models_dialog = ModelsDialog(self)
-        self.models_dialog.changed.connect(self.refresh_models)
+        self.models_dialog.changed.connect(self.models_changed)
         self.refresh_models()
         self.refresh_buttons()
 
@@ -406,6 +415,16 @@ class Window(QWidget):
         self.models_dialog.reload()
         self.models_dialog.show()
         self.models_dialog.raise_()
+
+    def ask_model(self):
+        self.show_models()
+        self.models_dialog.suggest()
+
+    def models_changed(self):
+        self.refresh_models()
+        if self.waits_for_model and self.cfg["model"]:
+            first, = self.waits_for_model
+            self.next_file(first)
 
     def _probe_gpus(self):
         self.bridge.gpus.emit(devices.find_gpus())
@@ -634,6 +653,13 @@ class Window(QWidget):
         if not rows:
             self.refresh_buttons()
             return
+        if not self.cfg["model"]:
+            self.waits_for_model = (first,)
+            self.file_status.setText("Download a model, then transcription will start")
+            self.ask_model()
+            self.refresh_buttons()
+            return
+        self.waits_for_model = None
         item = self.item = first if first in rows else rows[0]
         item.setData(1, Qt.UserRole, "run")
         item.setText(1, "Running")
