@@ -56,6 +56,9 @@ step_toolchain() {
 step_engine() {
   local src="$CACHE/whisper.cpp" out="$CACHE/engine-build"
   [ -d "$src" ] || git clone -q --depth 1 -b "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp "$src"
+  # Поиск речи всегда берёт 4 потока и на процессоре с двумя потоками почти зависает. Ему хватает одного.
+  sed -i 's/\(vad_ctx_params = whisper_vad_default_context_params();\)$/\1 vad_ctx_params.n_threads = 1;/' "$src/src/whisper.cpp"
+  grep -q 'vad_ctx_params.n_threads = 1;' "$src/src/whisper.cpp"
   local cross="$ENV/bin/x86_64-conda-linux-gnu"
   PATH="$ENV/bin:$PATH" cmake -S "$src" -B "$out" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \

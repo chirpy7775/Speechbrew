@@ -87,6 +87,11 @@ function Step-models {
 }
 function Step-engine {
   $out = "$Cache\engine-build"; $c = $Conda.Replace('\','/'); $l = $Llvm.Replace('\','/')
+  # Поиск речи всегда берёт 4 потока и на процессоре с двумя потоками почти зависает. Ему хватает одного.
+  $file = "$Cache\whisper.cpp\src\whisper.cpp"; $text = [IO.File]::ReadAllText($file)
+  $line = 'vad_ctx_params = whisper_vad_default_context_params();'; $fix = ' vad_ctx_params.n_threads = 1;'
+  if (-not $text.Contains($line)) { throw 'whisper.cpp изменился: проверь число потоков в поиске речи' }
+  if (-not $text.Contains($line + $fix)) { [IO.File]::WriteAllText($file, $text.Replace($line, $line + $fix)) }
   $old = $env:PATH
   $env:PATH = "$Llvm\bin;$Conda\Library\bin;$Conda;$env:SystemRoot\System32;$env:SystemRoot"
   Run cmake.exe @('-S',"$Cache\whisper.cpp",'-B',$out,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
