@@ -86,7 +86,7 @@ jobs:
 
       - name: Program and archive
         run: |
-          Invoke-Expression "$env:BUILD app release"
+          Invoke-Expression "$env:BUILD nemo app release"
           exit $LASTEXITCODE
       - name: Test the unpacked archive
         run: |

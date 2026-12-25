@@ -10,8 +10,8 @@ Turns video, audio, microphone and computer sound into text. Works offline, on t
 
 Releases have two archives:
 
-- `Speechbrew-<version>-windows-x64.zip`: the regular one, about 94 MB. On the first start the program offers to download a model, so it needs the internet once.
-- `Speechbrew-<version>-windows-x64-with-models.zip`: the same program with the Small and Large v3 Turbo models inside, about 858 MB. No internet needed.
+- `Speechbrew-<version>-windows-x64.zip`: the regular one, about 101 MB. On the first start the program offers to download a model, so it needs the internet once.
+- `Speechbrew-<version>-windows-x64-with-models.zip`: the same program with the Small and Large v3 Turbo models inside, about 865 MB. No internet needed.
 
 Unpack the whole archive and run `Speechbrew.exe`. Needs 64-bit Windows. Tested on Windows 11.
 
@@ -31,7 +31,9 @@ Press **Record** under the queue. The source is chosen in **Settings**: micropho
 
 If you plug in headphones during a recording and the device is set to `Default`, the program switches to them. It warns you when the microphone is silent, a device is disconnected or the disk is almost full.
 
-While you speak, the current phrase is shown in grey and corrected on the go. After a pause it is transcribed once more and turns black. If the computer is too slow for that, the text appears in pieces about every 10 seconds. If a file is being transcribed when you press **Record**, live text starts right after it, and the other files wait until the recording ends. With **Redo the whole recording when it ends** on, the recording is transcribed again after you stop, and the clean text replaces the draft. If you turn off **Show text while recording**, the recording is transcribed only once, after you stop.
+While you speak, the current phrase is shown in grey and corrected on the go. After a pause it is transcribed once more and turns black. If the computer is too slow for that, the text appears in pieces about every 10 seconds. If a file is being transcribed when you press **Record**, live text starts right after it, and the other files wait until the recording ends. To see the grey words sooner, turn on **Faster live text** in **Settings**: they appear in about half a second. It needs one more model, Nemotron (742 MB, downloaded once), and about 1 GB of memory while recording. It runs on the CPU. The clean text still comes from the main model. Belarusian and Kazakh are not supported and work as before.
+
+With **Redo the whole recording when it ends** on, the recording is transcribed again after you stop, and the clean text replaces the draft. If you turn off **Show text while recording**, the recording is transcribed only once, after you stop.
 
 ## Models
 

@@ -15,6 +15,7 @@ from widgets import Choice, open_path
 
 class SettingsTab(QScrollArea):
     models_asked = Signal()
+    fast_asked = Signal()                     # включили Faster live text, а модели для него нет
     sound_changed = Signal()                  # другой источник записи или список устройств
     _devices_found = Signal(object, object, str)
 
@@ -37,6 +38,7 @@ class SettingsTab(QScrollArea):
         self.setWidget(tab)
 
         self.refresh_models()
+        self.check_fast()
         self._show_devices("Auto (looking for a GPU)")
         self._devices_found.connect(self._show_sound)
         self._refresh_sound()
@@ -75,6 +77,12 @@ class SettingsTab(QScrollArea):
         self.live = self._check("Show text while recording", "live",
                                 "The current phrase is shown in grey and corrected as you speak. "
                                 "When off, the recording is transcribed in full after you stop.")
+        self.fast = self._check("Faster live text", "fast_live",
+                                "Grey text appears in about half a second. It is made by one more model, Nemotron "
+                                "(742 MB to download, about 1 GB of memory while recording), and the clean text still "
+                                "comes from the main model. Belarusian and Kazakh are not supported.")
+        self.fast.toggled.connect(lambda on: on and not models.fast_installed() and self.fast_asked.emit())
+        self.fast.setVisible(paths.NEMO.exists())
         self.redo = self._check("Redo the whole recording when it ends", "redo",
                                 "Live text is made phrase by phrase, so it has more mistakes. After you stop, "
                                 "the whole recording is transcribed again and the clean text replaces the draft.")
@@ -131,6 +139,11 @@ class SettingsTab(QScrollArea):
             self.cfg.put("model", current)
         self.model.fill([(title, file) for file, title in have] or [("No models", "")], current)
 
+    def check_fast(self):
+        """Модель для быстрого текста не скачали или удалили: галка не должна врать."""
+        if self.cfg["fast_live"] and not models.fast_installed():
+            self.fast.setChecked(False)
+
     def show_gpus(self, gpus):
         self.gpus = gpus
         auto = engine.pick_gpu("auto", gpus)
@@ -175,6 +188,7 @@ class SettingsTab(QScrollArea):
         free, source = not self.recording, self.cfg["source"]
         for widget in (self.source, self.rescan, self.live):
             widget.setEnabled(free)
+        self.fast.setEnabled(free and self.cfg["live"])
         self.redo.setEnabled(free and self.cfg["live"])  # без живого текста запись и так распознаётся целиком
         self.mic.setEnabled(free and source != "desktop")
         self.speaker.setEnabled(free and source != "mic")

@@ -1,7 +1,7 @@
 ﻿# Собирает переносимую папку Speechbrew для Windows x64.
 # Нужен только разработчику. Права администратора не нужны, в систему ничего не ставится.
 #   powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 [шаги]
-#   шаги: python llvm conda source models engine ffmpeg app   (без аргументов: все по очереди)
+#   шаги: python llvm conda source models engine ffmpeg nemo app   (без аргументов: все по очереди)
 #   release: отдельный шаг, упаковывает готовую папку в два архива без личных данных: обычный и с моделями
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Steps)
 $ErrorActionPreference = 'Stop'
@@ -18,6 +18,8 @@ $FfmpegVer  = '9.0.2'
 $FfmpegSha  = '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'  # подпись FFmpeg проверена
 $ZlibVer    = '1.4'
 $ZlibSha    = '4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c'
+$NemoVer    = '0.4.0'
+$NemoSha    = '4b63d229e79ac286db87f9363e319eba04054011c8b6b03db7efbfcaf2634918'
 $Models = [ordered]@{
   'ggml-small-q5_1.bin'          = 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb'
   'ggml-large-v3-turbo-q5_0.bin' = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
@@ -129,6 +131,17 @@ function Step-ffmpeg {
     Run "$Llvm\bin\llvm-strip.exe" @("$Dist\engine\ffmpeg.exe")
   } finally { $env:PATH = $old }
 }
+function Step-nemo {
+  # Движок быстрого живого текста. Готовая сборка NVIDIA для процессора, рядом свои ggml*.dll, поэтому отдельная папка.
+  $name = "nemo-speech-$NemoVer-windows-x86_64-cpu"; $out = "$Dist\engine\nemo"
+  Fetch "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v$NemoVer/$name.zip" "$Cache\$name.zip" $NemoSha
+  foreach ($d in $out, "$Cache\$name") { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
+  Expand-Archive "$Cache\$name.zip" $Cache
+  New-Item -ItemType Directory -Force $out | Out-Null
+  Copy-Item "$Cache\$name\bin\*" $out
+  Copy-Item -Recurse "$Cache\$name\share\licenses\nemo-speech" "$out\licenses"
+  Run "$Dist\runtime\python\python.exe" @('-X','utf8',"$Root\tools\utf8_exe.py","$out\nemo-speech.exe")
+}
 function Step-app {
   if (Test-Path "$Dist\app") { Remove-Item -Recurse -Force "$Dist\app" }
   Copy-Item -Recurse "$Root\app" "$Dist\app"
@@ -163,5 +176,5 @@ function Step-release {
   Run "$Dist\runtime\python\python.exe" ($pack + "$name-with-models.zip" + $items)
 }
 
-if (-not $Steps) { $Steps = 'python','llvm','conda','source','models','engine','ffmpeg','app' }
+if (-not $Steps) { $Steps = 'python','llvm','conda','source','models','engine','ffmpeg','nemo','app' }
 foreach ($s in $Steps) { $t = Get-Date; & "Step-$s"; "[$s] готово за {0:N0} с" -f ((Get-Date) - $t).TotalSeconds }

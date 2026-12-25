@@ -15,6 +15,7 @@ DEFAULTS = {
     "formats": ["txt", "srt"],
     "timecodes": False,
     "live": True,
+    "fast_live": False,      # серый текст пишет Nemotron, а не Whisper
     "redo": True,            # после записи распознать её целиком вместо чернового живого текста
     "beside": True,          # класть текст рядом с исходным файлом
     "source": "both",        # mic | desktop | both

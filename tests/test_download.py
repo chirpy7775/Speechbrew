@@ -1,4 +1,4 @@
-"""Первый запуск без моделей: настоящая загрузка самой маленькой и распознавание. Нужны интернет
+"""Первый запуск без моделей: настоящая загрузка самой маленькой и распознавание, потом Nemotron. Нужны интернет
 и собранная программа (папка Speechbrew рядом с исходниками или путь к ней в SPEECHBREW_BUILD)."""
 import os
 import shutil
@@ -7,7 +7,10 @@ from pathlib import Path
 
 import common
 from common import HOME, SOURCE, paths, until
+from PySide6.QtWidgets import QMessageBox
 
+import live_job
+import models
 import window
 
 BUILD = Path(os.environ.get("SPEECHBREW_BUILD") or SOURCE.parent / "Speechbrew")
@@ -15,8 +18,11 @@ BUILD = Path(os.environ.get("SPEECHBREW_BUILD") or SOURCE.parent / "Speechbrew")
 
 @unittest.skipUnless((BUILD / "engine").exists(), "нет собранной программы")
 class FirstStart(unittest.TestCase):
-    def test_download_then_transcribe(self):
+    @classmethod
+    def setUpClass(cls):
         shutil.copytree(BUILD / "engine", paths.ENGINE, dirs_exist_ok=True)
+
+    def test_download_then_transcribe(self):
         shutil.copy(BUILD / "models" / paths.VAD_MODEL.name, paths.VAD_MODEL)
         lesson = HOME / "занятие"
         lesson.mkdir()
@@ -34,6 +40,20 @@ class FirstStart(unittest.TestCase):
         text = lesson / "speech_ru.txt"
         self.assertTrue(until(lambda: text.exists() and not w.job, 120))
         self.assertGreater(len(text.read_text("utf-8-sig")), 100)
+
+        # быстрый живой текст: галка сама скачивает для него модель
+        QMessageBox.question = lambda *_: QMessageBox.Yes
+        w.settings.fast.setChecked(True)
+        self.assertTrue(dialog.download)
+        self.assertTrue(until(lambda: not dialog.download, 600))
+        self.assertTrue(models.fast_installed() and w.cfg["fast_live"], dialog.message.text())
+        job = live_job.LiveJob(HOME / "live.wav", {**w.cfg, "device": "cpu"}, [])
+        shown, (segments, error) = common.dictate(job, SOURCE / "tests" / "speech_ru.mp3")
+        self.assertEqual((error, job.fast.failed), ("", False))
+        grey = [s[2] for s in shown if s and s not in segments]
+        print(len(grey), grey[-1])
+        self.assertGreater(len(grey), 5)
+        self.assertIsNone(shown[-1])
         w.close()
 
 

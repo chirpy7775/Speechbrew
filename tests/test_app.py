@@ -1,5 +1,8 @@
 import contextlib
+import json
 import re
+import socket
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -14,6 +17,7 @@ from PySide6.QtWidgets import QAbstractButton, QLabel, QMessageBox
 import devices
 import engine
 import export
+import fast_draft
 import file_job
 import live_job
 import models
@@ -72,6 +76,54 @@ class FakeJob(QThread):
         while FakeJob.hold and not self.end:
             time.sleep(.02)
         self.done.emit(None if self.end == "cancel" else self.segments, "")
+
+
+class FakeDownload(QThread):
+    """Вместо загрузки модели: сразу кладёт файл или сообщает об ошибке."""
+    progress, done = Signal(int), Signal(str)
+    error = ""
+
+    def __init__(self, model, parent):
+        super().__init__(parent)
+        self.model = model
+
+    def run(self):
+        if not self.error:
+            (paths.MODELS / self.model.file).write_bytes(b"x")
+        self.done.emit(self.error)
+
+
+class FakeNemo(threading.Thread):
+    """Вместо движка Nemotron: на каждые полсекунды звука отвечает словом, это время в записи."""
+
+    def __init__(self, until=1e9):
+        super().__init__(daemon=True)
+        self.server, self.until, self.asked = socket.create_server(("127.0.0.1", 0)), until, []
+        self.start()
+
+    def run(self):
+        s, _ = self.server.accept()
+        with self.server, s, s.makefile("rb") as f:
+            def say(**event):
+                data = json.dumps(event).encode()
+                s.sendall(b"\x81\x7e" + len(data).to_bytes(2, "big") + data)
+            while f.readline() not in (b"\r\n", b""):
+                pass
+            s.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            heard = told = 0
+            while len(head := f.read(2)) == 2 and heard < self.until * 32000:
+                n = head[1] & 127
+                data = f.read((int.from_bytes(f.read(2), "big") if n == 126 else n) + 4)[4:]
+                if head[0] & 15 == 1:
+                    self.asked.append(json.loads(data))
+                    if self.asked[-1]["type"].endswith("clear"):
+                        heard = told = 0
+                        say(type="input_audio_buffer.cleared")
+                    continue
+                heard += len(data)
+                while told + 16000 <= heard:
+                    told += 16000
+                    say(type=fast_draft.EVENT + "delta", delta=f" {told / 32000}", audio_processed=told / 32000)
 
 
 class App(unittest.TestCase):
@@ -351,6 +403,37 @@ class App(unittest.TestCase):
         self.assertEqual((row.text(0), row.text(1), len(w.panel.segments)), (f"{name}.wav", "Done", 2))
         self.assertEqual(row.transcript().name, f"{name}.txt")
         self.assertFalse(w.go.isEnabled())
+
+    def test_faster_text_needs_its_model(self):
+        file, real = paths.MODELS / models.FAST.file, models.Download
+        paths.NEMO.parent.mkdir(parents=True, exist_ok=True)
+        paths.NEMO.write_bytes(b"x")
+        models.Download = FakeDownload
+        try:
+            w = self.window()
+            box, dialog = w.settings.fast, w.models_dialog
+            self.assertFalse(box.isChecked())
+            QMessageBox.question = lambda *_: QMessageBox.No
+            box.setChecked(True)
+            self.assertEqual((box.isChecked(), w.cfg["fast_live"], dialog.isVisible()), (False, False, False))
+            QMessageBox.question = lambda *_: QMessageBox.Yes
+            for FakeDownload.error in ("no internet", ""):
+                box.setChecked(True)
+                self.assertEqual(dialog.current(), models.FAST.file)
+                self.assertTrue(until(lambda: not dialog.download, 5))
+                self.assertEqual((box.isChecked(), w.cfg["fast_live"]), (not FakeDownload.error,) * 2)
+            self.assertEqual(w.settings.model.findData(models.FAST.file), -1)  # файлы им не распознать
+            self.assertTrue(fast_draft.ready(w.cfg))
+            self.assertFalse(fast_draft.ready({**w.cfg, "language": "kk"}))
+            w.settings.live.setChecked(False)
+            self.assertFalse(box.isEnabled())
+            dialog.select(models.FAST.file)
+            dialog.delete()
+            self.assertEqual((file.exists(), box.isChecked(), w.cfg["fast_live"]), (False, False, False))
+        finally:
+            models.Download, FakeDownload.error = real, ""
+            paths.NEMO.unlink()
+            file.unlink(missing_ok=True)
 
     def test_recording_does_not_need_another_tab(self):
         w = self.window()
@@ -651,9 +734,10 @@ class Pure(unittest.TestCase):
         self.assertAlmostEqual(end((4, 3000), (.8, 20), (1, 3000)), 4.4, delta=.1)
         self.assertAlmostEqual(end((4, 3000), (.8, 20), (3, 3000), (1, 20)), 8.3, delta=.1)
 
-    def live(self, sound, think=0, sketch=None):
+    def live(self, sound, think=0, sketch=None, nemo=None):
         """Диктует впятеро быстрее обычного. Возвращает чистовые [(начало, длина, сколько уже записано)],
-        черновики [(начало, конец)] и всё, что выдано, по порядку. sketch - сколько секунд думать над черновиком."""
+        черновики [(начало, конец)] и всё, что выдано, по порядку. sketch - сколько секунд думать над черновиком,
+        nemo - движок, который пишет черновики вместо Whisper."""
         path, asked, drafts, shown, out = HOME / "steady.wav", [], [], [], []
         path.unlink(missing_ok=True)
 
@@ -671,8 +755,11 @@ class Pure(unittest.TestCase):
                 drafts.append((offset, offset + len(pcm) / 16000))
                 time.sleep(sketch)
                 return (offset, offset + len(pcm) / 16000, "раз два три")
+        saved = fast_draft.ready, fast_draft.FastDraft._serve
+        fast_draft.ready, fast_draft.FastDraft._serve = lambda cfg: bool(nemo), lambda self: nemo.server.getsockname()[1]
+        self.addCleanup(lambda: (setattr(fast_draft, "ready", saved[0]), setattr(fast_draft.FastDraft, "_serve", saved[1])))
         wav = audio.WavFile(path)
-        job = Job(path, {"device": "cpu"}, [])
+        job = self.job = Job(path, {"device": "cpu", "language": "ru"}, [])
         job.done.connect(lambda s, e: out.append(e), Qt.DirectConnection)
         job.segment.connect(shown.append, Qt.DirectConnection)
         job.draft.connect(shown.append, Qt.DirectConnection)
@@ -718,6 +805,70 @@ class Pure(unittest.TestCase):
         first = next(i for i, seg in enumerate(shown) if seg[2] == "Раз, два!")
         self.assertAlmostEqual(shown[first][1], 9.2, delta=.2)
         self.assertEqual((shown[first + 1][0], shown[first + 1][2]), (shown[first][1], "три"))
+
+    def test_faster_text_goes_on_after_the_clean_one(self):
+        """Whisper занят чистовым текстом по полсекунды, а серый в это время не стоит на месте."""
+        nemo = FakeNemo()
+        asked, drafts, shown = self.live(self.speech((8, 3000), (1, 20), (6, 3000), (1, 20), (3, 3000)), .5, 0, nemo)
+        self.assertEqual((len(asked), drafts, self.job.fast.failed), (3, [], False), asked)
+        self.assertEqual(nemo.asked[0]["session"], {"sample_rate": 16000, "language": "ru-RU"})
+        self.assertIsNone(shown[-1])
+        for i, seg in enumerate(shown[:-1]):
+            if seg and seg[2] == "Раз, два!" and shown[i + 1]:  # серым осталось только сказанное после
+                words = [float(t) for t in shown[i + 1][2].split()]
+                self.assertTrue(0 < words[0] - seg[1] < 1, (seg, words))
+                self.assertEqual(shown[i + 1][0], seg[1])
+        grey = [s[2].split() for s in shown if s and s[2] != "Раз, два!"]
+        self.assertGreater(len(grey), 25)
+
+    def test_broken_fast_engine_is_replaced_by_whisper(self):
+        with self.assertLogs("engine") as logged:
+            asked, drafts, shown = self.live(self.speech((20, 3000)), 0, 0, FakeNemo(until=6))
+        self.assertIn("fast live text stopped", logged.output[0])
+        self.assertTrue(self.job.fast.failed)
+        self.assertGreater(len(drafts), 3)
+        self.assertIsNone(shown[-1])
+
+    def test_fast_engine_skips_what_is_already_clean(self):
+        """Запись идёт давно, начало уже распознано: догонять его незачем."""
+        path, shown, nemo = HOME / "long.wav", [], FakeNemo()
+        path.unlink(missing_ok=True)
+        wav = audio.WavFile(path)
+        wav.write(self.speech((60, 3000)))
+        wav.close()
+        serve, fast_draft.FastDraft._serve = fast_draft.FastDraft._serve, lambda self: nemo.server.getsockname()[1]
+        try:
+            fast = fast_draft.FastDraft(path, "auto", shown.append, threading.RLock())
+            fast.cut(50.0)
+            fast.start()
+            self.assertTrue(until(lambda: shown and shown[-1][2].endswith("10.0"), 5), shown[-1:])
+        finally:
+            fast.stop()
+            fast_draft.FastDraft._serve = serve
+        fast.join(5)
+        self.assertEqual([e["type"].split(".")[-1] for e in nemo.asked], ["update", "clear"])
+        self.assertEqual((shown[0], shown[-1][:2]), ((50.0, 50.5, "0.5"), (50.0, 60.0)))
+
+    def test_words_come_in_parts(self):
+        shown = []
+        fast = fast_draft.FastDraft("", "ru", shown.append, threading.RLock())
+
+        def hear(kind, at, text):
+            fast._hear({"type": fast_draft.EVENT + kind, "audio_processed": at,
+                        "delta" if kind == "delta" else "transcript": text})
+            return fast.text()
+        hear("delta", 1, "Он прие")
+        self.assertEqual(hear("delta", 1.5, "хал на"), (0, 1.5, "Он приехал на"))
+        self.assertEqual(hear("delta", 2, ""), (0, 1.5, "Он приехал на"))
+        self.assertEqual(hear("completed", 3, "Он приехал на охоту."), (0, 3, "Он приехал на охоту."))
+        self.assertEqual(hear("delta", 4, "Учитель"), (0, 4, "Он приехал на охоту. Учитель"))
+        self.assertEqual(fast.cut(.8), (.8, 4, "на охоту. Учитель"))  # обрывок «хал» не показываем
+        self.assertEqual(fast.cut(3), (3, 4, "Учитель"))
+        self.assertIsNone(fast.cut(4))
+        count = len(shown)
+        hear("delta", 4.2, " же")     # запоздавшее слово: чистовой текст его уже содержит
+        self.assertEqual(len(shown), count)
+        self.assertEqual(hear("delta", 5, " гимназии"), (4, 5, "гимназии"))
 
     def test_end_of_draft_is_found(self):
         self.assertEqual(live_job.unsaid("он жил у города и приехал на", "Он жил около города."), "и приехал на")

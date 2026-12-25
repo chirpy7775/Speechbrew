@@ -17,6 +17,7 @@ import wave
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
+import fast_draft
 import paths
 from engine import Cancelled, common_args, explain, gpu_then_cpu, is_credits, pick_gpu
 from processes import kill, spawn
@@ -113,6 +114,8 @@ class LiveJob(QThread):
         self._cancelled = threading.Event()
         self._proc = None
         self.segments = []
+        self.fast = None  # отдельный движок для черновиков, если он включён
+        self.lock = threading.RLock()  # чтобы его черновик не обогнал чистовой текст той же фразы
         self.drafting = paths.VAD_MODEL.exists()  # без поиска речи черновик выдумывает фразы на тишине
         self.cost = 2.0  # с, сколько занимает чистовое распознавание фразы
         self.rest = 1.5  # следующий черновик не раньше, чем через столько времён прошлого
@@ -131,14 +134,21 @@ class LiveJob(QThread):
         segments = self.segments
         try:
             self.status.emit("Loading model")
+            if fast_draft.ready(self.cfg):
+                self.fast = fast_draft.FastDraft(self.wav, self.cfg["language"], self.draft.emit, self.lock)
+                self.fast.start()
             url = gpu_then_cpu(self._serve, pick_gpu(self.cfg["device"], self.gpus),
                                lambda: self.status.emit("The GPU failed, switching to the CPU"))
             self.status.emit("Listening")
             self._loop(url, segments)
+            self._stop_fast()
+            self.draft.emit(None)
             self.done.emit(segments, "")
         except Cancelled:
+            self._stop_fast()
             self.done.emit(None, "")
         except Exception as e:
+            self._stop_fast()  # его черновик не должен прийти после done
             if self._cancelled.is_set():
                 self.done.emit(None, "")
             else:
@@ -196,6 +206,9 @@ class LiveJob(QThread):
                 pcm = self._read(f, pos)
                 if final and not len(pcm):
                     return
+                fast = self._fast()
+                if fast:
+                    draft = None
                 if cut := self._cut(pcm, final):
                     began = time.monotonic()
                     found = list(self._clean(url, pcm[:cut], pos / RATE))
@@ -204,12 +217,14 @@ class LiveJob(QThread):
                     if draft and not final:  # могли быть слова и после разреза, оставляем их до нового черновика
                         text = unsaid(draft[2], " ".join(text for _, _, text in found))
                         draft = (pos / RATE, draft[1], text) if text and draft[1] > pos / RATE else None
-                    for seg in found:
-                        segments.append(seg)
-                        self.segment.emit(seg)
-                    self.draft.emit(None if final else draft)
+                    with self.lock:
+                        rest = self.fast.cut(pos / RATE) if fast else None if final else draft
+                        for seg in found:
+                            segments.append(seg)
+                            self.segment.emit(seg)
+                        self.draft.emit(rest)
                     due = 0
-                elif self.drafting and total >= due and len(pcm) >= RATE:
+                elif self.drafting and not fast and total >= due and len(pcm) >= RATE:
                     began = time.monotonic()
                     draft = self._sketch(url, pcm, pos / RATE)
                     self.draft.emit(draft)
@@ -224,6 +239,13 @@ class LiveJob(QThread):
                     self._finish.wait(0.2)
         raise Cancelled
 
+    def _stop_fast(self):
+        if self.fast:
+            self.fast.stop()
+
+    def _fast(self):
+        return bool(self.fast) and self.fast.works()
+
     @staticmethod
     def _read(f, pos):
         f.seek(HEADER + pos * 2)
@@ -234,7 +256,7 @@ class LiveJob(QThread):
         """Сколько звука пора распознать начисто. 0 - фразу ещё говорят."""
         if final or len(pcm) >= MAX_CUT:
             return find_cut(pcm, final)
-        if not self.drafting:
+        if not self.drafting and not self._fast():
             return find_cut(pcm, False) if len(pcm) >= STEP else 0
         least = max(PHRASE, int(1.5 * self.cost * RATE))  # чаще компьютер не успеет
         if len(pcm) < least:

@@ -55,8 +55,9 @@ class ModelsDialog(QDialog):
         selected = self.current()
         self.table.clear()
         have = dict(models.installed())
-        for m in models.CATALOG:
-            item = QTreeWidgetItem([m.title, models.human(m.size), m.note, "Installed" if m.file in have else ""])
+        for m in models.CATALOG + [models.FAST] * paths.NEMO.exists():
+            status = "Installed" if (paths.MODELS / m.file).exists() else ""
+            item = QTreeWidgetItem([m.title, models.human(m.size), m.note, status])
             item.setData(0, Qt.UserRole, m.file)
             self.table.addTopLevelItem(item)
         for name in have:
@@ -65,16 +66,13 @@ class ModelsDialog(QDialog):
                 item = QTreeWidgetItem([name, models.human(size), "Added manually", "Installed"])
                 item.setData(0, Qt.UserRole, name)
                 self.table.addTopLevelItem(item)
-        for i in range(self.table.topLevelItemCount()):
-            if self.table.topLevelItem(i).data(0, Qt.UserRole) == selected:
-                self.table.setCurrentItem(self.table.topLevelItem(i))
+        self.select(selected)
         self.refresh_buttons()
 
     def suggest(self):
         """Моделей ещё нет: подсказываем, что скачать."""
         if not self.download and not self.current():
-            self.table.setCurrentItem(self.table.topLevelItem(
-                [m.file for m in models.CATALOG].index(models.PREFERRED)))
+            self.select(models.PREFERRED)
             self.message.setText("There are no models yet. Download one to start. Large v3 Turbo is the best choice, "
                                  "Small is faster on a computer without a good GPU.")
 
@@ -88,6 +86,11 @@ class ModelsDialog(QDialog):
         self.get.setText("Stop" if self.download else "Download")
         self.get.setEnabled(bool(self.download) or (name in models.BY_FILE and not exists))
         self.remove.setEnabled(exists and not self.download and not self.busy())
+
+    def select(self, file):
+        for i in range(self.table.topLevelItemCount()):
+            if self.table.topLevelItem(i).data(0, Qt.UserRole) == file:
+                self.table.setCurrentItem(self.table.topLevelItem(i))
 
     def toggle_download(self):
         if self.download:

@@ -2,9 +2,11 @@
 import atexit
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
+import wave
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent.parent
@@ -37,6 +39,26 @@ def until(condition, seconds):
     while not condition() and time.monotonic() < end:
         spin(50)
     return condition()
+
+
+def dictate(job, source):
+    """Диктует файл живому тексту в темпе речи. Возвращает (всё показанное по порядку, итог)."""
+    subprocess.run([paths.FFMPEG, "-v", "error", "-y", "-i", source, "-ar", "16000", "-ac", "1", HOME / "speech.wav"],
+                   check=True, stdin=subprocess.DEVNULL)
+    with wave.open(str(HOME / "speech.wav")) as f:
+        pcm = np.frombuffer(f.readframes(10 ** 9), np.int16)
+    wav, shown, out = audio.WavFile(job.wav), [], []
+    job.segment.connect(shown.append, Qt.DirectConnection)
+    job.draft.connect(shown.append, Qt.DirectConnection)
+    job.done.connect(lambda s, e: out.append((s, e)), Qt.DirectConnection)
+    job.start()
+    for i in range(0, len(pcm), 1600):
+        wav.write(pcm[i:i + 1600])
+        time.sleep(.1)
+    wav.close()
+    job.finish()
+    job.wait(60000)
+    return shown, out[0]
 
 
 class Device:

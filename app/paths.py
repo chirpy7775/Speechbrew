@@ -18,6 +18,7 @@ RECORDINGS = ROOT / "recordings"
 
 WHISPER_CLI = ENGINE / f"whisper-cli{_EXE}"
 WHISPER_SERVER = ENGINE / f"whisper-server{_EXE}"
+NEMO = ENGINE / "nemo" / f"nemo-speech{_EXE}"  # отдельно: у него свои ggml*.dll
 FFMPEG = ENGINE / f"ffmpeg{_EXE}"
 VAD_MODEL = MODELS / "ggml-silero-v6.2.0.bin"
 

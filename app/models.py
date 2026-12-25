@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QThread, Signal
 
+import paths
 from paths import MODELS
 
 URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
@@ -20,6 +21,7 @@ class Model:
     size: int  # байт
     sha256: str
     note: str
+    url: str = URL
 
 
 CATALOG = [
@@ -48,7 +50,12 @@ CATALOG = [
           "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
           "Uncompressed, needs a powerful GPU"),
 ]
-BY_FILE = {m.file: m for m in CATALOG}
+# Не для файлов: только серый текст во время записи, см. fast_draft
+FAST = Model("nemotron-3.5-asr-streaming-0.6b.q8_0.gguf", "Nemotron", 742_090_464,
+             "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
+             "Only for Faster live text",
+             "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/ea30d66debe3740a08b573244286791d423d6b3e/")
+BY_FILE = {m.file: m for m in [*CATALOG, FAST]}
 PREFERRED = "ggml-large-v3-turbo-q5_0.bin"
 
 
@@ -57,6 +64,10 @@ def installed():
     files = {p.name for p in MODELS.glob("*.bin") if "silero" not in p.name}
     known = [(m.file, m.title) for m in CATALOG if m.file in files]
     return known + [(f, f) for f in sorted(files - BY_FILE.keys())]
+
+
+def fast_installed():
+    return paths.NEMO.exists() and (MODELS / FAST.file).exists()
 
 
 def human(size):
@@ -104,7 +115,7 @@ class Download(QThread):
             return
         if shutil.disk_usage(MODELS).free < self.model.size - have + 300_000_000:
             raise OSError("not enough disk space")
-        request = urllib.request.Request(URL + self.model.file, headers={"User-Agent": "speechbrew"})
+        request = urllib.request.Request(self.model.url + self.model.file, headers={"User-Agent": "speechbrew"})
         if have:
             request.add_header("Range", f"bytes={have}-")
         with urllib.request.urlopen(request, timeout=10) as r:

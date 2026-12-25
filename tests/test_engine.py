@@ -3,13 +3,11 @@
 import os
 import shutil
 import subprocess
-import time
 import unittest
-import wave
 from pathlib import Path
 
 import common
-from common import HOME, SOURCE, Qt, audio, np, paths
+from common import HOME, SOURCE, Qt, paths
 
 import devices
 import engine
@@ -76,28 +74,12 @@ class Engine(unittest.TestCase):
         self.check(self.file(video))
 
     def test_live(self):
-        source = HOME / "speech.wav"
-        self.ffmpeg("-i", SPEECH, "-ar", "16000", "-ac", "1", source)
-        with wave.open(str(source)) as f:
-            pcm = np.frombuffer(f.readframes(10 ** 9), np.int16)
-        path = HOME / "live.wav"
-        wav = audio.WavFile(path)
-        job = live_job.LiveJob(path, self.cfg, self.gpus)
-        shown = []
-        job.segment.connect(shown.append, Qt.DirectConnection)
-        job.draft.connect(shown.append, Qt.DirectConnection)
-        out = self.run_job(job)
-        for i in range(0, len(pcm), 1600):
-            wav.write(pcm[i:i + 1600])
-            time.sleep(.1)
-        wav.close()
-        job.finish()
-        job.wait(60000)
-        self.assertEqual(out[0][1], "")
-        self.check(out[0][0])
-        self.assertLessEqual(max(len(s[2]) for s in out[0][0]), engine.CUE + 5)
+        shown, (segments, error) = common.dictate(live_job.LiveJob(HOME / "live.wav", self.cfg, self.gpus), SPEECH)
+        self.assertEqual(error, "")
+        self.check(segments)
+        self.assertLessEqual(max(len(s[2]) for s in segments), engine.CUE + 5)
         if self.gpus:  # на процессоре сборочной машины черновики могут не успевать
-            self.assertNotIn(shown[0], out[0][0])
+            self.assertNotIn(shown[0], segments)
         self.assertIsNone(shown[-1])
 
     def test_damaged_model(self):

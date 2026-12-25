@@ -16,6 +16,7 @@ import devices
 import export
 import file_job
 import live_job
+import models
 import paths
 from models_dialog import ModelsDialog
 from progress import Progress
@@ -85,6 +86,7 @@ class Window(QWidget):
         self._build()
 
         self.settings.models_asked.connect(self.show_models)
+        self.settings.fast_asked.connect(self.ask_fast)
         self.settings.sound_changed.connect(self.check_sound)
         self.panel.folder_asked.connect(self.open_transcripts)
         self.models_dialog.changed.connect(self.models_changed)
@@ -189,8 +191,24 @@ class Window(QWidget):
         self.show_models()
         self.models_dialog.suggest()
 
+    def ask_fast(self):
+        """Включили Faster live text, но модель для него ещё не скачана."""
+        dialog = self.models_dialog
+        if dialog.download and dialog.download.model is models.FAST:
+            return
+        if dialog.download:
+            QMessageBox.information(self, "Faster live text", "Another model is being downloaded. "
+                                    "Turn this on again when it is ready.")
+        elif QMessageBox.question(self, "Faster live text", "This needs one more model, Nemotron. "
+                                  f"Download {models.human(models.FAST.size)} now?") == QMessageBox.Yes:
+            self.show_models()
+            dialog.select(models.FAST.file)
+            return dialog.toggle_download()
+        self.settings.fast.setChecked(False)
+
     def models_changed(self):
         self.settings.refresh_models()
+        self.settings.check_fast()
         if self.cfg["model"]:
             self.next_file()
 
