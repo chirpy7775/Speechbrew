@@ -44,6 +44,8 @@ With **Redo the whole recording when it ends** on, the recording is transcribed 
 | Large v3 | 1.1 GB | best quality, slow |
 
 Click **Models…** in **Settings** to download others. You can also put your own whisper.cpp `.bin` model into the `models` folder.
+- "Preparing the GPU" on the first start: the graphics driver gets ready for the chosen model, which can take a minute. It happens again only after an update of the driver or the program, or with another model.
+- The program thinks for too long: `data/log.txt` shows how many seconds each step took.
 
 ## Troubleshooting
 

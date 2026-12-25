@@ -9,7 +9,7 @@ import uuid
 from PySide6.QtCore import QThread, Signal
 
 import paths
-from engine import Cancelled, Failure, common_args, explain, gpu_then_cpu, is_credits, pick_gpu
+from engine import Cancelled, Failure, Stages, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu
 from processes import kill, spawn
 from wav import HEADER, RATE, boost_file
 
@@ -52,6 +52,7 @@ class FileJob(QThread):
         self.source, self.cfg, self.gpus = str(source), dict(cfg), gpus
         self._cancelled = False
         self._proc = None
+        self.stages = Stages()
         self.segments = []  # доступно и после отмены, чтобы сохранить уже распознанное
 
     def cancel(self):
@@ -66,10 +67,14 @@ class FileJob(QThread):
             kill(self._proc)
         return self._proc
 
+    def _stage(self, name, note=""):
+        self.stages.enter(note or name)  # note - как назвать этап в журнале
+        self.status.emit(name)
+
     def run(self):
         wav = paths.TMP / f"{uuid.uuid4().hex}.wav"
         try:
-            self.status.emit("Extracting audio")
+            self._stage("Extracting audio")
             duration = self._extract(wav)
             result = gpu_then_cpu(lambda gpu: self._whisper(wav, duration, gpu),
                                   pick_gpu(self.cfg["device"], self.gpus), self._switched_to_cpu)
@@ -112,7 +117,7 @@ class FileJob(QThread):
         return duration
 
     def _whisper(self, wav, duration, gpu):
-        self.status.emit("Loading model")
+        self._stage("Loading model")
         p = self._start([paths.WHISPER_CLI, *common_args(self.cfg, gpu), "-pp", "-f", paths.rel(wav)],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         lines = []
@@ -122,6 +127,10 @@ class FileJob(QThread):
                 line = raw.decode("utf-8", "replace").rstrip()
                 if m := re.search(r"progress =\s*(\d+)%", line):
                     self.progress.emit(int(m[1]) / 100)
+                elif ": processing '" in line:  # модель загружена
+                    self._stage(*(("Finding speech",) if "--vad" in p.args else ("Transcribing", "First text")))
+                elif "Reduced audio" in line:
+                    self._stage("Transcribing", "First text")
                 else:
                     lines.append(line)
                     del lines[:-200]
@@ -130,7 +139,6 @@ class FileJob(QThread):
         reader.start()
 
         segments = self.segments = []
-        self.status.emit("Finding speech" if self.cfg["skip_silence"] else "Transcribing")
         for raw in p.stdout:
             m = SEGMENT.match(raw.decode("utf-8", "replace").strip())
             if not m:
@@ -140,7 +148,7 @@ class FileJob(QThread):
             if text and not is_credits(text):
                 seg = (h1 * 3600 + m1 * 60 + s1 + f1 / 1000, h2 * 3600 + m2 * 60 + s2 + f2 / 1000, text)
                 if not segments:
-                    self.status.emit("Transcribing")
+                    self._stage("Transcribing")
                 segments.append(seg)
                 self.segment.emit(seg)
                 self.progress.emit(min(1.0, seg[1] / duration))
@@ -151,4 +159,6 @@ class FileJob(QThread):
             raise Cancelled
         if code:
             raise explain(code, lines, gpu)
+        log.info("transcribed %.0f s of audio on %s with %s: %s", duration, gpu_name(gpu, self.gpus),
+                 self.cfg["model"], self.stages.told())
         return segments

@@ -22,6 +22,7 @@ import file_job
 import live_job
 import models
 import queue_list
+import warm_up
 import window
 
 GPU = [{"index": 0, "name": "Test GPU", "discrete": True}]
@@ -78,6 +79,25 @@ class FakeJob(QThread):
         self.done.emit(None if self.end == "cancel" else self.segments, "")
 
 
+class FakeWarmUp(QThread):
+    """Вместо подготовки видеокарты: ничего не делает, но может тянуть время."""
+    done = Signal(bool)
+    made, hold = [], False
+
+    def __init__(self, cfg, gpu, gpus, parent):
+        super().__init__(parent)
+        self.mark, self.model, self.end = warm_up.mark(cfg, gpu, gpus), cfg["model"], False
+        FakeWarmUp.made.append(self.model)
+
+    def cancel(self):
+        self.end = True
+
+    def run(self):
+        while FakeWarmUp.hold and not self.end:
+            time.sleep(.02)
+        self.done.emit(not self.end)
+
+
 class FakeDownload(QThread):
     """Вместо загрузки модели: сразу кладёт файл или сообщает об ошибке."""
     progress, done = Signal(int), Signal(str)
@@ -130,6 +150,9 @@ class App(unittest.TestCase):
     def setUp(self):
         self.saved = audio.Recorder, file_job.FileJob, live_job.LiveJob, devices.find_gpus, QMessageBox.question
         audio.Recorder, file_job.FileJob, live_job.LiveJob = FakeRecorder, FakeJob, FakeJob
+        real, warm_up.WarmUp = warm_up.WarmUp, FakeWarmUp
+        self.addCleanup(setattr, warm_up, "WarmUp", real)
+        FakeWarmUp.made, FakeWarmUp.hold = [], False
         devices.find_gpus = lambda: GPU
         QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
         FakeJob.made, FakeJob.hold, FakeJob.heard, FakeJob.clean = [], True, HEARD, None
@@ -150,7 +173,7 @@ class App(unittest.TestCase):
         self.w = window.Window()
         self.w.show()
         if ready:
-            self.assertTrue(until(lambda: not self.w.probing, 5))
+            self.assertTrue(until(lambda: not self.w.probing and not self.w.warm, 5))
         return self.w
 
     def texts(self, folder=paths.TRANSCRIPTS):
@@ -462,6 +485,50 @@ class App(unittest.TestCase):
         w.start_record()
         self.assertTrue(until(lambda: w.live, 5))
         self.assertEqual(w.live.gpus, GPU)
+
+    def test_gpu_is_prepared_once_for_each_model(self):
+        FakeWarmUp.hold = True
+        w = self.window(ready=False)
+        self.assertTrue(until(lambda: w.warm, 5))
+        self.assertEqual((w.file_status.text(), w.busy()), (window.PREPARING, False))
+        w.add_files([self.lesson / "1.mp3"], start=True)
+        spin(200)
+        self.assertEqual((w.job, w.file_status.text()), (None, window.PREPARING))
+        FakeWarmUp.hold = False
+        self.assertTrue(until(lambda: w.job, 5))
+        self.assertNotIn("Preparing", w.file_status.text())
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: not w.job, 5))
+        w.close()
+
+        base = paths.MODELS / "ggml-base-q5_1.bin"
+        base.write_bytes(b"x")
+        self.addCleanup(base.unlink)
+        w = self.window()
+        self.assertEqual(FakeWarmUp.made, ["ggml-small-q5_1.bin"])  # второй запуск программы
+        w.settings.model.setCurrentIndex(w.settings.model.findData(base.name))
+        self.assertTrue(until(lambda: not w.warm, 5))
+        w.settings.model.setCurrentIndex(w.settings.model.findData("ggml-small-q5_1.bin"))
+        spin(100)
+        self.assertEqual(FakeWarmUp.made, ["ggml-small-q5_1.bin", base.name])
+
+    def test_preparing_the_gpu_gives_way(self):
+        FakeWarmUp.hold = True
+        w = self.window(ready=False)
+        self.assertTrue(until(lambda: w.warm, 5))
+        w.add_files([self.lesson / "1.mp3"], start=True)
+        w.settings.device.setCurrentIndex(w.settings.device.findData("cpu"))
+        self.assertTrue(until(lambda: w.job, 5))
+        w.toggle_queue()
+        self.assertTrue(until(lambda: not w.job, 5))
+        w.settings.device.setCurrentIndex(w.settings.device.findData("auto"))
+        self.assertTrue(w.warm)  # в прошлый раз не закончили
+        w.start_record()
+        self.assertTrue(until(lambda: w.live, 5))
+        self.assertEqual((w.warm, w.cfg["prepared"]), (None, []))
+        w.close()  # на середине подготовки тоже
+        w = self.window(ready=False)
+        self.assertTrue(until(lambda: w.warm, 5))
 
     def test_new_recording_goes_before_stopped_file(self):
         w = self.window()
@@ -911,6 +978,13 @@ class Pure(unittest.TestCase):
         self.assertEqual(file_job.mix_args(line.format(1, "")), [])
         self.assertIn("amix=inputs=2", file_job.mix_args(line.format(1, "") + line.format("2[0x3]", "(und)"))[1])
         self.assertEqual(file_job.mix_args(line.format(1, "(rus)") + line.format(2, "(eng)")), [])
+
+    def test_time_of_each_stage(self):
+        stages = engine.Stages()
+        for name, sec in (("Loading model", .2), ("First text", 0), ("Transcribing", .1)):
+            stages.enter(name)
+            time.sleep(sec)
+        self.assertRegex(stages.told(), r"^Loading model 0\.[2-4] s, First text 0\.[01] s, Transcribing 0\.[1-3] s$")
 
     def test_damaged_model_does_not_blame_the_gpu(self):
         def fail(line):

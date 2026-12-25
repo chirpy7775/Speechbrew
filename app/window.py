@@ -18,6 +18,8 @@ import file_job
 import live_job
 import models
 import paths
+import warm_up
+from engine import pick_gpu
 from models_dialog import ModelsDialog
 from progress import Progress
 from queue_list import QueueList, Row
@@ -33,6 +35,8 @@ log = logging.getLogger("window")
 MEDIA = {"." + e for e in (
     "mp3 wav m4a aac ogg oga opus flac wma amr aiff aif ac3 mka caf "
     "mp4 mkv avi mov webm wmv flv m4v mpg mpeg ts mts m2ts 3gp ogv vob").split()}
+
+PREPARING = "Preparing the GPU. This takes a while only the first time"
 
 STYLE = """
 QWidget { font-size: 10pt; }
@@ -64,6 +68,7 @@ class Window(QWidget):
         self.cfg = Settings()
         self.saver = Saver(self.cfg)
         self.gpus, self.probing = [], True   # видеокарты ещё ищутся
+        self.warm = None                     # видеокарту готовят к первой работе
         self.job = self.item = None          # распознавание файла и его строка
         self.stopping = ""                   # распознавание останавливают, строка перейдёт в это состояние
         self.recorder = self.live = None     # запись и живой текст
@@ -88,6 +93,7 @@ class Window(QWidget):
         self.settings.models_asked.connect(self.show_models)
         self.settings.fast_asked.connect(self.ask_fast)
         self.settings.sound_changed.connect(self.check_sound)
+        self.settings.engine_changed.connect(self.prepare_gpu)
         self.panel.folder_asked.connect(self.open_transcripts)
         self.models_dialog.changed.connect(self.models_changed)
         self.gpus_found.connect(self.set_gpus)
@@ -209,12 +215,40 @@ class Window(QWidget):
     def models_changed(self):
         self.settings.refresh_models()
         self.settings.check_fast()
+        self.prepare_gpu()
         if self.cfg["model"]:
             self.next_file()
 
     def set_gpus(self, gpus):
         self.gpus, self.probing = gpus, False
         self.settings.show_gpus(gpus)
+        self.prepare_gpu()
+        self.next_file()
+
+    def prepare_gpu(self):
+        """Первая работа видеокарты с новой моделью начинается долго, поэтому делаем её заранее."""
+        gpu = pick_gpu(self.cfg["device"], self.gpus)
+        wanted = gpu is not None and self.cfg["model"] and warm_up.mark(self.cfg, gpu, self.gpus)
+        if self.warm:
+            if self.warm.mark != wanted:  # выбрали другую, продолжит gpu_prepared
+                self.warm.cancel()
+        elif wanted and wanted not in self.cfg["prepared"] and not self.busy() and not self.closing:
+            self.warm = warm_up.WarmUp(self.cfg, gpu, self.gpus, self)
+            self.warm.done.connect(self.gpu_prepared)
+            self.warm.start()
+            self.file_status.setText(PREPARING)
+
+    def gpu_prepared(self, finished):
+        if self.closing:
+            return
+        self.warm.wait()
+        self.warm.deleteLater()
+        if finished:
+            self.cfg.put("prepared", (self.cfg["prepared"] + [self.warm.mark])[-20:])
+        self.warm = None
+        if self.file_status.text() == PREPARING:
+            self.file_status.setText("")
+        self.prepare_gpu()
         self.next_file()
 
     def check_sound(self):
@@ -336,6 +370,8 @@ class Window(QWidget):
                 self.file_status.setText("Files will be transcribed after the recording")
             elif self.probing:  # продолжит set_gpus
                 self.file_status.setText("Checking the GPU")
+            elif self.warm:  # продолжит gpu_prepared
+                self.file_status.setText(PREPARING)
             elif not self.cfg["model"]:  # продолжит models_changed
                 self.file_status.setText("Download a model, then transcription will start")
                 self.ask_model()
@@ -456,6 +492,8 @@ class Window(QWidget):
         if live and self.job and self.item.draft and not self.stopping:
             self.stopping = "wait"  # чистовой прогон прошлой записи уступает живому тексту новой
             self.job.cancel()
+        if self.warm:  # запись важнее, видеокарта подготовится на ней
+            self.warm.cancel()
         self.live_soon = live
         after_file = live and self.job and not self.stopping  # файл доделывается, живой текст начнётся следом
         path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M.wav"))
@@ -492,7 +530,7 @@ class Window(QWidget):
             return
         if self.probing:  # без видеокарты весь текст считал бы процессор
             self.record_status.setText("Recording. Checking the GPU")
-        if self.job or self.probing or not self.recording.path.exists():
+        if self.job or self.probing or self.warm or not self.recording.path.exists():
             QTimer.singleShot(200, self.start_live)
             return
         self.live_soon = False
@@ -626,7 +664,7 @@ class Window(QWidget):
         if self.recorder:
             self.recorder.stop()
             self.recorder.wait(20000)
-        for job in (self.live, self.job):
+        for job in (self.live, self.job, self.warm):
             if job:
                 job.cancel()
                 job.wait(20000)

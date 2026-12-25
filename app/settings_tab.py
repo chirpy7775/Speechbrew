@@ -16,6 +16,7 @@ from widgets import Choice, open_path
 class SettingsTab(QScrollArea):
     models_asked = Signal()
     fast_asked = Signal()                     # включили Faster live text, а модели для него нет
+    engine_changed = Signal()                 # выбрали другую модель или видеокарту
     sound_changed = Signal()                  # другой источник записи или список устройств
     _devices_found = Signal(object, object, str)
 
@@ -54,9 +55,11 @@ class SettingsTab(QScrollArea):
         row.addWidget(self.model, 1)
         row.addWidget(manage)
         self._field(form, "Model", row)
+        self.model.currentIndexChanged.connect(self.engine_changed)
         self._field(form, "Speech language", self._choice("language", LANGUAGES))
         self.device = self._choice("device")
         self._field(form, "Run on", self.device)
+        self.device.currentIndexChanged.connect(self.engine_changed)
         self._field(form, "Mode", self._choice("accurate", [("Accurate", True), ("Fast", False)]))
         self._check("Skip silence", "skip_silence",
                     "Prevents made-up text in pauses. Turn it off if very quiet speech goes missing.")
@@ -147,7 +150,7 @@ class SettingsTab(QScrollArea):
     def show_gpus(self, gpus):
         self.gpus = gpus
         auto = engine.pick_gpu("auto", gpus)
-        self._show_devices(f"Auto ({next((g['name'] for g in gpus if g['index'] == auto), 'CPU')})")
+        self._show_devices(f"Auto ({engine.gpu_name(auto, gpus)})")
 
     def _show_devices(self, auto):
         self.device.fill([(auto, "auto"), ("CPU", "cpu")] + [(g["name"], f"gpu:{g['index']}") for g in self.gpus],

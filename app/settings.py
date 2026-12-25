@@ -22,6 +22,7 @@ DEFAULTS = {
     "mic": "",               # "" = устройство по умолчанию
     "speaker": "",
     "folder": "",            # откуда последний раз добавляли файлы
+    "prepared": [],          # какие видеокарты с какими моделями уже подготовлены, см. warm_up
 }
 
 LANGUAGES = [
@@ -38,6 +39,7 @@ CHECKS = {
     "device": lambda v: re.fullmatch(r"auto|cpu|gpu:\d+", v),
     "source": lambda v: v in ("mic", "desktop", "both"),
     "threads": lambda v: 0 <= v <= 256,
+    "prepared": lambda v: all(isinstance(m, str) for m in v),
     "formats": lambda v: all(isinstance(f, str) and f in FORMATS for f in v),
 }
 

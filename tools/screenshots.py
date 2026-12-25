@@ -18,6 +18,7 @@ import file_job
 import live_job
 import queue_list
 import test_app
+import warm_up
 import window
 from widgets import set_danger
 
@@ -30,6 +31,7 @@ SEGMENTS = [(i * 6.0, i * 6.0 + 6, t) for i, t in enumerate(TEXT)]
 devices.find_gpus = lambda: [{"index": 0, "name": "Intel(R) Iris(R) Xe Graphics", "discrete": False}]
 audio.list_devices = lambda: ([("mic", "Microphone Array")], [("speaker", "Speakers")])
 audio.Recorder, file_job.FileJob, live_job.LiveJob = test_app.FakeRecorder, test_app.FakeJob, test_app.FakeJob
+warm_up.WarmUp = test_app.FakeWarmUp
 for m in ("ggml-small-q5_1.bin", "ggml-large-v3-turbo-q5_0.bin"):
     (paths.MODELS / m).write_bytes(b"x")
 

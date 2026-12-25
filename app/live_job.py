@@ -19,7 +19,7 @@ from PySide6.QtCore import QThread, Signal
 
 import fast_draft
 import paths
-from engine import Cancelled, common_args, explain, gpu_then_cpu, is_credits, pick_gpu
+from engine import Cancelled, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu
 from processes import kill, spawn
 from wav import HEADER, RATE, gain_for
 
@@ -115,6 +115,7 @@ class LiveJob(QThread):
         self._proc = None
         self.segments = []
         self.fast = None  # отдельный движок для черновиков, если он включён
+        self.answered = False  # первый ответ движка бывает долгим, его время пишем в журнал
         self.lock = threading.RLock()  # чтобы его черновик не обогнал чистовой текст той же фразы
         self.drafting = paths.VAD_MODEL.exists()  # без поиска речи черновик выдумывает фразы на тишине
         self.cost = 2.0  # с, сколько занимает чистовое распознавание фразы
@@ -169,6 +170,7 @@ class LiveJob(QThread):
         args = common_args(self.cfg, gpu)
         if self.drafting and "-vm" not in args:
             args += ["-vm", paths.rel(paths.VAD_MODEL)]
+        began = time.monotonic()
         p = self._proc = spawn([paths.WHISPER_SERVER, *args, "-nlp", "--host", "127.0.0.1", "--port", port],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
@@ -190,6 +192,8 @@ class LiveJob(QThread):
             try:
                 with self._http.open(url + "/health", timeout=2) as r:
                     if r.status == 200:
+                        log.info("live text on %s with %s: loading model %.1f s", gpu_name(gpu, self.gpus),
+                                 self.cfg["model"], time.monotonic() - began)
                         return url
             except OSError:
                 pass
@@ -302,5 +306,10 @@ class LiveJob(QThread):
                 f'Content-Type: audio/wav\r\n\r\n').encode() + buf.getvalue() + f"\r\n--{b}--\r\n".encode()
         request = urllib.request.Request(url + "/inference", body,
                                          {"Content-Type": f"multipart/form-data; boundary={b}"})
+        began = time.monotonic()
         with self._http.open(request, timeout=900) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
+            answer = json.loads(r.read().decode("utf-8", "replace"))
+        if not self.answered:
+            self.answered = True
+            log.info("live text: the first answer took %.1f s", time.monotonic() - began)
+        return answer

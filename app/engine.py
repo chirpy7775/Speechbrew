@@ -1,6 +1,7 @@
 """Общее для распознавания файлов и живого текста: параметры whisper.cpp и разбор его ошибок."""
 import logging
 import re
+import time
 
 import paths
 from processes import auto_threads
@@ -34,6 +35,27 @@ def pick_gpu(device, gpus):
     if device.startswith("gpu:") and any(g["index"] == int(device[4:]) for g in gpus):
         return int(device[4:])
     return max(gpus, key=lambda g: g["discrete"])["index"]
+
+
+def gpu_name(gpu, gpus):
+    return next((g["name"] for g in gpus if g["index"] == gpu), "CPU")
+
+
+class Stages:
+    """Сколько занял каждый этап. Для журнала: по нему видно, где программа долго думала."""
+
+    def __init__(self):
+        self.began, self.name, self.spent = time.monotonic(), "", []
+
+    def enter(self, name):
+        now = time.monotonic()
+        if self.name:
+            self.spent.append(f"{self.name} {now - self.began:.1f} s")
+        self.began, self.name = now, name
+
+    def told(self):
+        self.enter("")
+        return ", ".join(self.spent)
 
 
 def common_args(cfg, gpu):

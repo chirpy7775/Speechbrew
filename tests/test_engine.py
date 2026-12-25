@@ -14,6 +14,7 @@ import engine
 import export
 import file_job
 import live_job
+import warm_up
 
 BUILD = Path(os.environ.get("SPEECHBREW_BUILD") or SOURCE.parent / "Speechbrew")
 SPEECH = SOURCE / "tests" / "speech_ru.mp3"
@@ -57,7 +58,11 @@ class Engine(unittest.TestCase):
         subprocess.run([paths.FFMPEG, "-v", "error", "-y", *map(str, args)], check=True, stdin=subprocess.DEVNULL)
 
     def test_file_on_gpu_or_auto(self):
-        segments = self.file(SPEECH)
+        with self.assertLogs("engine", "INFO") as logged:
+            segments = self.file(SPEECH)
+        print(logged.output[-1])
+        self.assertRegex(logged.output[-1], "Extracting audio .* Loading model .* Finding speech .* "
+                                            "First text .* Transcribing ")
         self.check(segments)
         for start, end, text in segments:  # субтитры читаемой длины
             self.assertLessEqual(len(text), engine.CUE + 5)
@@ -66,6 +71,25 @@ class Engine(unittest.TestCase):
 
     def test_file_on_cpu(self):
         self.check(self.file(SPEECH, device="cpu", accurate=False))
+
+    def test_preparing_the_gpu(self):
+        gpu, out = engine.pick_gpu("auto", self.gpus), []
+        job = warm_up.WarmUp(self.cfg, gpu, self.gpus)
+        job.done.connect(out.append, Qt.DirectConnection)
+        with self.assertLogs("engine", "INFO") as logged:
+            job.start()
+            job.wait(150000)
+        print(logged.output, warm_up.drivers())
+        self.assertEqual(out, [True])
+        self.assertRegex(logged.output[-1], r"Loading model [\d.]+ s, First run [\d.]+ s$")
+        self.assertEqual(list(paths.TMP.iterdir()), [])
+
+    def test_stages_without_silence_search(self):
+        shown, job = [], file_job.FileJob(SPEECH, {**self.cfg, "skip_silence": False}, self.gpus)
+        job.status.connect(shown.append, Qt.DirectConnection)
+        job.start()
+        job.wait(150000)
+        self.assertEqual(shown, ["Extracting audio", "Loading model", "Transcribing", "Transcribing"])
 
     def test_speech_on_second_track(self):
         video = HOME / "obs.mkv"
