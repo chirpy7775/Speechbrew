@@ -15,7 +15,7 @@ from widgets import Choice, open_path
 
 class SettingsTab(QScrollArea):
     models_asked = Signal()
-    fast_asked = Signal()                     # включили Faster live text, а модели для него нет
+    fast_asked = Signal()                     # включили Nemotron, а он ещё не скачан
     engine_changed = Signal()                 # выбрали другую модель или видеокарту
     sound_changed = Signal()                  # другой источник записи или список устройств
     _devices_found = Signal(object, object, str)
@@ -80,10 +80,10 @@ class SettingsTab(QScrollArea):
         self.live = self._check("Show text while recording", "live",
                                 "The current phrase is shown in grey and corrected as you speak. "
                                 "When off, the recording is transcribed in full after you stop.")
-        self.fast = self._check("Faster live text", "fast_live",
-                                "Grey text appears in about half a second. It is made by one more model, Nemotron "
-                                "(742 MB to download, about 1 GB of memory while recording), and the clean text still "
-                                "comes from the main model. Belarusian and Kazakh are not supported.")
+        self.fast = self._check("Use Nemotron while recording (faster)", "fast_live",
+                                "Words appear in about half a second as you speak. They come from one more model, Nemotron "
+                                "(742 MB to download, about 1 GB of memory while recording). After each pause the main "
+                                "model still makes the final text. Belarusian and Kazakh are not supported.")
         self.fast.toggled.connect(lambda on: on and not models.fast_installed() and self.fast_asked.emit())
         self.fast.setVisible(paths.NEMO.exists())
         self.redo = self._check("Redo the whole recording when it ends", "redo",

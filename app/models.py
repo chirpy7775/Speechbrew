@@ -53,7 +53,7 @@ CATALOG = [
 # Не для файлов: только серый текст во время записи, см. fast_draft
 FAST = Model("nemotron-3.5-asr-streaming-0.6b.q8_0.gguf", "Nemotron", 742_090_464,
              "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
-             "Only for Faster live text",
+             "Only for text while recording",
              "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/ea30d66debe3740a08b573244286791d423d6b3e/")
 BY_FILE = {m.file: m for m in [*CATALOG, FAST]}
 PREFERRED = "ggml-large-v3-turbo-q5_0.bin"

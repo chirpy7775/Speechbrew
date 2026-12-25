@@ -198,14 +198,14 @@ class Window(QWidget):
         self.models_dialog.suggest()
 
     def ask_fast(self):
-        """Включили Faster live text, но модель для него ещё не скачана."""
+        """Включили Nemotron, но он ещё не скачан."""
         dialog = self.models_dialog
         if dialog.download and dialog.download.model is models.FAST:
             return
         if dialog.download:
-            QMessageBox.information(self, "Faster live text", "Another model is being downloaded. "
+            QMessageBox.information(self, "Nemotron", "Another model is being downloaded. "
                                     "Turn this on again when it is ready.")
-        elif QMessageBox.question(self, "Faster live text", "This needs one more model, Nemotron. "
+        elif QMessageBox.question(self, "Nemotron", "This needs one more model, Nemotron. "
                                   f"Download {models.human(models.FAST.size)} now?") == QMessageBox.Yes:
             self.show_models()
             dialog.select(models.FAST.file)
