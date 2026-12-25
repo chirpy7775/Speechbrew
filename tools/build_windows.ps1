@@ -2,7 +2,7 @@
 # Нужен только разработчику. Права администратора не нужны, в систему ничего не ставится.
 #   powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 [шаги]
 #   шаги: python llvm conda source models engine ffmpeg nemo app   (без аргументов: все по очереди)
-#   release: отдельный шаг, упаковывает готовую папку в два архива без личных данных: обычный и с моделями
+#   release: отдельный шаг, упаковывает готовую папку в архив без личных данных и без моделей Whisper
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Steps)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -21,8 +21,7 @@ $ZlibSha    = '4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c'
 $NemoVer    = '0.4.0'
 $NemoSha    = '4b63d229e79ac286db87f9363e319eba04054011c8b6b03db7efbfcaf2634918'
 $Models = [ordered]@{
-  'ggml-small-q5_1.bin'          = 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb'
-  'ggml-large-v3-turbo-q5_0.bin' = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
+  'ggml-small-q5_1.bin' = 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb'
 }
 $VadModel = 'ggml-silero-v6.2.0.bin'
 $VadSha   = '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987'
@@ -170,10 +169,7 @@ function Step-release {
   # Только перечисленное: настройки, записи, тексты и свои модели в архив не попадают.
   $items = @('app','engine','licenses','runtime','LICENSE','README.md','README.ru.md','Speechbrew.exe',"models/$VadModel")
   $name = Join-Path (Split-Path -Parent $Root) "Speechbrew-$Version-windows-x64"
-  $pack = @('-X','utf8','-B',"$Root\tools\pack.py",$Dist)
-  Run "$Dist\runtime\python\python.exe" ($pack + "$name.zip" + $items)
-  $items += $Models.Keys | ForEach-Object { "models/$_" }
-  Run "$Dist\runtime\python\python.exe" ($pack + "$name-with-models.zip" + $items)
+  Run "$Dist\runtime\python\python.exe" (@('-X','utf8','-B',"$Root\tools\pack.py",$Dist,"$name.zip") + $items)
 }
 
 if (-not $Steps) { $Steps = 'python','llvm','conda','source','models','engine','ffmpeg','nemo','app' }

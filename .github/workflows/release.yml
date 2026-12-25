@@ -92,9 +92,10 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $folder = Join-Path $env:RUNNER_TEMP 'Проверка архива'
-          $zip = (Get-ChildItem Speechbrew-*-windows-x64-with-models.zip).FullName
+          $zip = (Get-ChildItem Speechbrew-*-windows-x64.zip).FullName
           & Speechbrew\runtime\python\python.exe -X utf8 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $zip $folder
           if ($LASTEXITCODE) { exit 1 }
+          Copy-Item Speechbrew\models\ggml-small-q5_1.bin "$folder\Speechbrew\models"
           $env:SPEECHBREW_BUILD = "$folder\Speechbrew"
           & "$folder\Speechbrew\runtime\python\python.exe" -X utf8 -B -s src\tests\test_engine.py
           exit $LASTEXITCODE
@@ -117,7 +118,7 @@ jobs:
           $words = Get-Content $text -Raw -Encoding utf8
           $words
           if ($words -notmatch 'революции') { throw 'wrong transcript' }
-      - name: Update with the regular archive
+      - name: Update over the old folder
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $parent = Join-Path $env:RUNNER_TEMP 'Проверка архива'
@@ -190,12 +191,9 @@ jobs:
           if (-not ($files -match "Speechbrew-$($tag.TrimStart('v'))-windows")) { throw "tag $tag does not match VERSION" }
           $title = "Speechbrew $($tag.TrimStart('v'))"
           $notes = @(
-            '- **`windows-x64.zip`**: the regular program. On the first start it offers to download a model.'
-            '- **`windows-x64-with-models.zip`**: the same program with models inside, works without the internet right away.'
+            'Unpack the whole archive and run `Speechbrew.exe`. Needs 64-bit Windows, nothing to install. On the first start the program offers to download a model.'
             ''
-            'Unpack the whole archive and run `Speechbrew.exe`. Needs 64-bit Windows, nothing to install.'
-            ''
-            'To update, close the program and unpack the regular archive over the old folder. Your models, settings and transcripts stay.'
+            'To update, close the program and unpack the archive over the old folder. Your models, settings and transcripts stay.'
           ) -join "`n"
           gh release view $tag *> $null
           if ($LASTEXITCODE) { gh release create $tag --verify-tag --title $title --notes $notes $files }
