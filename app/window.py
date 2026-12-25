@@ -68,6 +68,7 @@ class Window(QWidget):
         self.recorder = self.live = None     # запись и живой текст
         self.recording = None                # строка записи, пока не решено, что с ней делать дальше
         self.live_soon = False               # живой текст ждёт движок, другим файлам его не отдавать
+        self.draft = None                    # фраза записи, которую ещё говорят
         self.shown = None                    # строка очереди, чей текст показан
         self.closing = False
 
@@ -226,6 +227,7 @@ class Window(QWidget):
             self.panel.show_segments(row.draft.segments, f"{row.path.name} (draft)")
         else:
             self.panel.show_segments(row.segments, row.path.name)
+            self.panel.show_draft(self.draft if row is self.recording else None)
 
     def add_segment(self, row, seg):
         """Очередная фраза этой строки."""
@@ -478,6 +480,7 @@ class Window(QWidget):
         self.live_soon = False
         self.live = live_job.LiveJob(self.recording.path, self.cfg, self.gpus, self)
         self.live.segment.connect(self.live_segment)
+        self.live.draft.connect(self.live_draft)
         self.live.status.connect(self.record_status.setText)
         self.live.lag.connect(self.live_lag)
         self.live.done.connect(self.live_done)
@@ -485,12 +488,17 @@ class Window(QWidget):
         self.refresh_buttons()
 
     def live_segment(self, seg):
+        self.draft = None
         self.add_segment(self.recording, seg)
+
+    def live_draft(self, seg):
+        self.draft = seg
+        if self.shown is self.recording:
+            self.show_row(self.recording)
 
     def live_lag(self, sec):
         if self.recorder:
-            self.record_status.setText(f"Listening, text is {int(sec)} s behind" if sec > 30 else
-                                       "Listening, new text every 10 seconds")
+            self.record_status.setText(f"Listening, text is {int(sec)} s behind" if sec > 30 else "Listening")
         else:
             self.record_status.setText(f"Finishing the last {int(sec)} s")
 
@@ -526,6 +534,7 @@ class Window(QWidget):
         self.live.wait()
         self.live.deleteLater()
         self.live = None
+        self.live_draft(None)
         self.rec.setEnabled(True)
         row, redo = self.recording, self.cfg["redo"]
         if self.shown is row:
@@ -604,7 +613,8 @@ class Window(QWidget):
                 job.cancel()
                 job.wait(20000)
         if self.recording:
-            self.saver.save_partial(self.live.segments if self.live else self.recording.segments, self.recording.path.stem)
+            text = list(self.live.segments if self.live else self.recording.segments)
+            self.saver.save_partial(text + [self.draft] * bool(self.draft), self.recording.path.stem)
         if self.job and not self.item.draft:
             self.saver.save_partial(self.job.segments, self.item.path.stem, self.item.path)
         for row in self.queue.rows("run", "wait", "stopped", "new", "error", "done"):

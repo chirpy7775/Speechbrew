@@ -1,6 +1,6 @@
 """Правая половина окна: текст выбранной строки."""
 from PySide6.QtCore import Signal
-from PySide6.QtGui import QGuiApplication, QTextCursor
+from PySide6.QtGui import QGuiApplication, QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
 import export
@@ -14,6 +14,8 @@ class TranscriptPanel(QWidget):
         self.cfg = cfg
         self.segments = []   # то, что показано
         self.paragraph = 0   # знаков в последнем абзаце
+        self.draft = None    # серый хвост: фраза, которую ещё говорят
+        self.shown_draft = 0  # сколько знаков он занимает в конце текста
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 0, 0, 0)
         top = QHBoxLayout()
@@ -26,6 +28,7 @@ class TranscriptPanel(QWidget):
         box.addLayout(top)
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
+        self.text.setUndoRedoEnabled(False)
         self.text.setPlaceholderText("The transcript will appear here")
         box.addWidget(self.text, 1)
         row = QHBoxLayout()
@@ -47,7 +50,7 @@ class TranscriptPanel(QWidget):
     def show_segments(self, segments, title):
         """Список не копируется: append дописывает в него же. Уже показанное заново не рисуется."""
         if self.segments is not segments or self.title.text() != title:
-            self.segments = segments
+            self.segments, self.draft = segments, None
             self.title.setText(title)
             self._render()
 
@@ -55,7 +58,7 @@ class TranscriptPanel(QWidget):
         self.show_segments([], "Transcript")
 
     def append(self, seg):
-        """Дописывает в конец, не сбивая выделение и прокрутку."""
+        """Дописывает в конец. Черновик этой фразы больше не нужен."""
         prev = self.segments[-1] if self.segments else None
         self.segments.append(seg)
         if self.cfg["timecodes"]:
@@ -64,13 +67,32 @@ class TranscriptPanel(QWidget):
             new = bool(prev) and export.paragraph_break(prev, seg, self.paragraph)
             piece = ("\n\n" if new else " " if prev else "") + seg[2]
             self.paragraph = len(seg[2]) + (0 if new else self.paragraph)
+        self.draft = None
+        self._write(piece)
+
+    def show_draft(self, seg):
+        if seg != self.draft:
+            self.draft = seg
+            self._write("")
+
+    def _write(self, piece):
+        """Меняет только конец, не сбивая выделение и прокрутку: готовый текст, а за ним серым черновик."""
         bar = self.text.verticalScrollBar()
-        follow = bar.value() >= bar.maximum() - 4
+        follow, place = bar.value() >= bar.maximum() - 4, bar.value()
         cursor = QTextCursor(self.text.document())
+        cursor.beginEditBlock()
         cursor.movePosition(QTextCursor.End)
-        cursor.insertText(piece)
-        if follow:
-            bar.setValue(bar.maximum())
+        cursor.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, self.shown_draft)
+        cursor.removeSelectedText()
+        cursor.insertText(piece, QTextCharFormat())
+        tail = (" " if self.segments and not self.cfg["timecodes"] else "") + self.draft[2] if self.draft else ""
+        grey = QTextCharFormat()
+        grey.setForeground(self.text.palette().brush(QPalette.PlaceholderText))
+        ready = cursor.position()
+        cursor.insertText(tail, grey)
+        self.shown_draft = cursor.position() - ready
+        cursor.endEditBlock()
+        bar.setValue(bar.maximum() if follow else place)
 
     def tidy(self):
         """По ходу дела фразы с временем идут обрывками, в конце показываем их ровно."""
@@ -84,7 +106,12 @@ class TranscriptPanel(QWidget):
         timed = self.cfg["timecodes"]
         text = export.timed(self.segments) if timed else export.plain(self.segments).rstrip("\n")
         self.text.setPlainText(text)
+        cursor = QTextCursor(self.text.document())
+        cursor.select(QTextCursor.Document)
+        cursor.setCharFormat(QTextCharFormat())  # иначе весь текст перенял бы серый цвет хвоста
         self.paragraph = len(text) - text.rfind("\n") - 1
+        self.shown_draft = 0
+        self._write("")
 
     def _timecodes_changed(self, on):
         self.cfg.put("timecodes", on)

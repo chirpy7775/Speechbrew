@@ -73,10 +73,10 @@ class SettingsTab(QScrollArea):
         self.speaker = self._choice("speaker")
         self._field(form, "Computer audio", self.speaker)
         self.live = self._check("Show text while recording", "live",
-                                "New text appears every 10 seconds. "
+                                "The current phrase is shown in grey and corrected as you speak. "
                                 "When off, the recording is transcribed in full after you stop.")
         self.redo = self._check("Redo the whole recording when it ends", "redo",
-                                "Live text is made in 10-second pieces, so sentences may break in two. After you stop, "
+                                "Live text is made phrase by phrase, so it has more mistakes. After you stop, "
                                 "the whole recording is transcribed again and the clean text replaces the draft.")
         self.live.toggled.connect(self._refresh)
         row = QHBoxLayout()

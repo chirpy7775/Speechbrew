@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import common
 from common import HOME, audio, np, paths, spin, until
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractButton, QLabel, QMessageBox
 
 import devices
@@ -47,6 +48,7 @@ class FakeRecorder(QThread):
 class FakeJob(QThread):
     """Стоит вместо FileJob и LiveJob: выдаёт две фразы и ждёт."""
     segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
+    draft = Signal(object)
     lag, done = Signal(float), Signal(object, str)
     made, hold = [], True
     heard, clean = HEARD, None  # что услышит первый прогон и все следующие (None - то же самое)
@@ -245,6 +247,54 @@ class App(unittest.TestCase):
         self.assertTrue(until(lambda: not w.job, 5))
         self.assertEqual(w.panel.title.text(), f"{name}.wav (draft)")
         self.assertIn("Первая", w.panel.text.toPlainText())
+
+    def test_unfinished_phrase_is_grey_and_corrected(self):
+        w = self.window()
+        w.start_record()
+        self.assertTrue(until(lambda: w.live and len(w.panel.segments) == 2, 5))
+        ready = w.panel.text.toPlainText()
+
+        def say(text):
+            w.live.draft.emit((2, 3, text) if text else None)
+            spin(50)
+            return w.panel.text.toPlainText()
+
+        def colour(place):
+            cursor = w.panel.text.textCursor()
+            cursor.setPosition(place)
+            return cursor.charFormat().foreground().color().name(QColor.HexArgb)
+        self.assertEqual(say("Привет, меня"), ready + " Привет, меня")
+        self.assertEqual(say("Привет, меняю работу"), ready + " Привет, меняю работу")
+        self.assertNotEqual(colour(len(ready)), colour(len(ready) + 3))
+        w.panel.timecodes.setChecked(True)
+        self.assertTrue(w.panel.text.toPlainText().endswith("\nПривет, меняю работу"))
+        w.panel.timecodes.setChecked(False)
+        self.assertEqual(w.panel.text.toPlainText(), ready + " Привет, меняю работу")
+
+        w.add_files([self.lesson / "1.mp3"])  # уходим на другую строку и возвращаемся
+        w.queue.setCurrentItem(w.queue.topLevelItem(1))
+        self.assertEqual(say("Привет, меняю работу на"), "")
+        w.queue.setCurrentItem(w.recording)
+        self.assertEqual(w.panel.text.toPlainText(), ready + " Привет, меняю работу на")
+        w.live.segment.emit((2, 3, "Привет! Меняю работу."))
+        spin(50)
+        self.assertEqual(w.panel.text.toPlainText(), ready + " Привет! Меняю работу.")
+        self.assertEqual(colour(len(ready)), colour(len(ready) + 3))
+        say("Ещё")
+        w.toggle_record()
+        self.assertTrue(until(lambda: w.job, 5))
+        self.assertNotIn("Ещё", w.panel.text.toPlainText())
+
+    def test_unfinished_phrase_is_saved_on_exit(self):
+        w = self.window()
+        w.start_record()
+        self.assertTrue(until(lambda: w.live and len(w.panel.segments) == 2, 5))
+        w.live.draft.emit((2, 3, "Недосказанное"))
+        spin(50)
+        QMessageBox.question = lambda *_: QMessageBox.Yes
+        w.close()
+        text = next(f for f in paths.TRANSCRIPTS.iterdir() if f.suffix == ".txt").read_text("utf-8-sig")
+        self.assertTrue(text.strip().endswith("Недосказанное"), text)
 
     def test_finished_recording_stays_on_screen(self):
         w = self.window()
@@ -590,26 +640,45 @@ class Pure(unittest.TestCase):
         gap = np.concatenate([noise(7, 3000), noise(.15, 300), noise(3, 3000)])  # речь без пауз
         self.assertAlmostEqual(live_job.find_cut(gap, False) / 16000, 7.075, delta=.05)
 
-    def live(self, seconds, think):
-        """Диктует без пауз впятеро быстрее обычного. Возвращает [(начало, длина, сколько уже записано)]."""
-        path, asked, out = HOME / "steady.wav", [], []
+    def test_phrase_ends_with_a_pause(self):
+        rng = np.random.default_rng(0)
+        noise = lambda sec, amp: rng.normal(0, amp, int(sec * 16000)).astype(np.int16)
+        end = lambda *parts: live_job.phrase_end(np.concatenate([noise(*p) for p in parts])) / 16000
+        self.assertEqual(end((5, 3000)), 0)                                 # говорят без пауз
+        self.assertEqual(end((2, 20), (4, 3000)), 0)                        # пауза была до фразы
+        self.assertEqual(end((4, 3000), (.4, 20), (4, 3000)), 0)            # вдох посреди фразы
+        self.assertAlmostEqual(end((4, 3000), (.8, 20)), 4.4, delta=.1)
+        self.assertAlmostEqual(end((4, 3000), (.8, 20), (1, 3000)), 4.4, delta=.1)
+        self.assertAlmostEqual(end((4, 3000), (.8, 20), (3, 3000), (1, 20)), 8.3, delta=.1)
+
+    def live(self, sound, think=0, sketch=None):
+        """Диктует впятеро быстрее обычного. Возвращает чистовые [(начало, длина, сколько уже записано)],
+        черновики [(начало, конец)] и всё, что выдано, по порядку. sketch - сколько секунд думать над черновиком."""
+        path, asked, drafts, shown, out = HOME / "steady.wav", [], [], [], []
         path.unlink(missing_ok=True)
 
         class Job(live_job.LiveJob):
             def _serve(self, gpu):
+                self.drafting = sketch is not None
                 return ""
 
-            def _ask(self, url, chunk, offset):
-                asked.append((offset, len(chunk) / 16000, (path.stat().st_size - 44) / 32000))
+            def _clean(self, url, pcm, offset):
+                asked.append((offset, len(pcm) / 16000, (path.stat().st_size - 44) / 32000))
                 time.sleep(think)
-                return []
+                return [(offset, offset + len(pcm) / 16000, "Раз, два!")]
+
+            def _sketch(self, url, pcm, offset):
+                drafts.append((offset, offset + len(pcm) / 16000))
+                time.sleep(sketch)
+                return (offset, offset + len(pcm) / 16000, "раз два три")
         wav = audio.WavFile(path)
         job = Job(path, {"device": "cpu"}, [])
         job.done.connect(lambda s, e: out.append(e), Qt.DirectConnection)
+        job.segment.connect(shown.append, Qt.DirectConnection)
+        job.draft.connect(shown.append, Qt.DirectConnection)
         job.start()
-        speech = np.random.default_rng(0).normal(0, 3000, seconds * 16000).astype(np.int16)
-        for i in range(0, len(speech), 3200):
-            wav.write(speech[i:i + 3200])
+        for i in range(0, len(sound), 3200):
+            wav.write(sound[i:i + 3200])
             time.sleep(.04)
         wav.close()
         job.finish()
@@ -619,19 +688,72 @@ class Pure(unittest.TestCase):
         for start, length, _ in asked:  # ничего не пропущено и не повторено
             self.assertAlmostEqual(start, end, places=3)
             end = start + length
-        self.assertAlmostEqual(end, seconds, places=2)
-        return asked
+        self.assertAlmostEqual(end, len(sound) / 16000, places=2)
+        return asked, drafts, shown
 
-    def test_live_text_comes_every_ten_seconds(self):
-        moments = [t for _, _, t in self.live(45, 0)]
-        self.assertGreaterEqual(len(moments), 4)
-        for a, b in zip([0] + moments, moments[:-1]):
-            self.assertTrue(9.5 < b - a < 14, moments)
+    @staticmethod
+    def speech(*parts):
+        rng = np.random.default_rng(0)
+        return np.concatenate([rng.normal(0, amp, int(sec * 16000)).astype(np.int16) for sec, amp in parts])
+
+    def test_phrase_is_drafted_while_spoken(self):
+        asked, drafts, shown = self.live(self.speech((8, 3000), (1, 20), (6, 3000), (1, 20), (3, 3000)), sketch=0)
+        self.assertEqual(len(asked), 3, asked)
+        self.assertAlmostEqual(asked[1][0], 8.4, delta=.4)  # разрезано в паузах
+        self.assertAlmostEqual(asked[2][0], 15.4, delta=.4)
+        for start, _, _ in asked[:2]:
+            ends = [b for a, b in drafts if a == start]
+            self.assertGreaterEqual(len(ends), 3, drafts)   # фразу показывали, пока её говорили
+            self.assertEqual(ends, sorted(ends))
+        self.assertIsNone(shown[-1])                        # серого в конце не остаётся
+
+    def test_speech_without_pauses(self):
+        asked, _, _ = self.live(self.speech((40, 3000)), sketch=0)
+        self.assertGreaterEqual(len(asked), 3)
+        self.assertLess(max(length for _, length, _ in asked), 16)
+
+    def test_words_after_the_cut_do_not_blink(self):
+        """Разрезали посреди речи: слова после разреза остаются серыми до нового черновика."""
+        _, _, shown = self.live(self.speech((9, 3000), (.4, 20), (11, 3000)), sketch=0)
+        first = next(i for i, seg in enumerate(shown) if seg[2] == "Раз, два!")
+        self.assertAlmostEqual(shown[first][1], 9.2, delta=.2)
+        self.assertEqual((shown[first + 1][0], shown[first + 1][2]), (shown[first][1], "три"))
+
+    def test_end_of_draft_is_found(self):
+        self.assertEqual(live_job.unsaid("он жил у города и приехал на", "Он жил около города."), "и приехал на")
+        self.assertEqual(live_job.unsaid("он жил", "Он жил."), "")
+        self.assertEqual(live_job.unsaid("совсем другое", "Он жил."), "")
+
+    def test_repeats_are_dropped(self):
+        clean = live_job.without_loops
+        self.assertEqual(clean("Рассказывали разные истории. " * 5 + "Конец."), "Рассказывали разные истории. Конец.")
+        self.assertEqual(clean("Он жил у реки, у реки, да"), "Он жил у реки, у реки, да")  # два слова повторяют и люди
+        self.assertEqual(clean("Он в пехотных пехотных пехотных пехотных"), "Он в пехотных")
+        self.assertEqual(clean("раз два три раз два четыре"), "раз два три раз два четыре")
+
+        job = live_job.LiveJob(HOME / "x.wav", {}, [])
+        said = ((0, 5, " Усами сидел снаружи"), (5, 9, " и курил трубку."), (9, 9.1, " Сидел снаружи и курил"),
+                (9, 9.1, " Да."), (9.1, 10, " Продолжение следует..."))
+        job._ask = lambda *_, **__: {"segments": [dict(start=a, end=b, text=t) for a, b, t in said]}
+        self.assertEqual([t for _, _, t in job._clean("", np.zeros(160000, np.int16), 0)],
+                         ["Усами сидел снаружи", "и курил трубку.", "Да."])
+
+    def test_slow_computer_goes_without_drafts(self):
+        slow, live_job.SLOW = live_job.SLOW, .05
+        try:
+            asked, drafts, shown = self.live(self.speech((60, 3000)), sketch=.1)
+        finally:
+            live_job.SLOW = slow
+        self.assertLessEqual(len(drafts), 3)
+        moments = [t for _, _, t in asked]
+        for a, b in zip(moments[1:], moments[2:-1]):
+            self.assertTrue(4 < b - a < 14, moments)
 
     def test_slow_computer_takes_bigger_pieces(self):
-        lengths = [length for _, length, _ in self.live(90, 3)]  # на кусок уходит 15 с записи
-        self.assertGreater(max(lengths[:-1]), 13)
-        self.assertLessEqual(max(lengths), 28)
+        for sketch in (None, 0):
+            lengths = [length for _, length, _ in self.live(self.speech((60, 3000)), 3, sketch)[0]]
+            self.assertGreater(max(lengths[:-1]), 13)  # на кусок уходит 15 с записи
+            self.assertLessEqual(max(lengths), 28)
 
     def test_tracks(self):
         line = "  Stream #0:{}{}: Audio: aac (LC), 48000 Hz\n"

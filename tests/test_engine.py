@@ -83,6 +83,9 @@ class Engine(unittest.TestCase):
         path = HOME / "live.wav"
         wav = audio.WavFile(path)
         job = live_job.LiveJob(path, self.cfg, self.gpus)
+        shown = []
+        job.segment.connect(shown.append, Qt.DirectConnection)
+        job.draft.connect(shown.append, Qt.DirectConnection)
         out = self.run_job(job)
         for i in range(0, len(pcm), 1600):
             wav.write(pcm[i:i + 1600])
@@ -93,6 +96,9 @@ class Engine(unittest.TestCase):
         self.assertEqual(out[0][1], "")
         self.check(out[0][0])
         self.assertLessEqual(max(len(s[2]) for s in out[0][0]), engine.CUE + 5)
+        if self.gpus:  # на процессоре сборочной машины черновики могут не успевать
+            self.assertNotIn(shown[0], out[0][0])
+        self.assertIsNone(shown[-1])
 
     def test_damaged_model(self):
         (paths.MODELS / "cut.bin").write_bytes((paths.MODELS / MODEL).read_bytes()[:50_000_000])
