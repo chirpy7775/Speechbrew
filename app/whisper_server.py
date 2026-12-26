@@ -17,7 +17,7 @@ import numpy as np
 import paths
 from engine import DETECTED, Cancelled, common_args, explain, gpu_name, is_credits
 from processes import kill, spawn
-from wav import RATE, gain_for
+from wav import RATE, level
 
 log = logging.getLogger("engine")
 FEW = 5  # letters per second, people say 10-15. The first 3 s do not count: there may be pauses
@@ -124,7 +124,8 @@ class WhisperServer:
         peak = int(np.abs(pcm.astype(np.int32)).max(initial=0))
         if peak <= 60:  # complete silence
             return {}
-        pcm = (pcm * gain_for(peak)).astype(np.int16)
+        pcm = np.array(pcm)
+        level(pcm)
         # Whisper handles fragments shorter than a second badly
         if len(pcm) < RATE * 5 // 4:
             pcm = np.pad(pcm, (0, RATE * 5 // 4 - len(pcm)))

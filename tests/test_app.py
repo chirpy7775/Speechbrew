@@ -24,6 +24,7 @@ import live_job
 import models
 import queue_list
 import warm_up
+import wav
 import window
 
 GPU = [{"index": 0, "name": "Test GPU", "discrete": True}]
@@ -1185,6 +1186,28 @@ class Pure(unittest.TestCase):
             raise ConnectionResetError
         with self.assertRaises(engine.Cancelled), self.assertNoLogs("engine", "ERROR"):
             self.listen_again(cancel)
+
+    def test_quiet_speech_gets_louder(self):
+        loud, quiet = (np.sin(np.arange(20 * 16000) / 20) * volume for volume in (15000, 150))
+        pcm = np.concatenate([loud, quiet, loud]).astype(np.int16)
+        path = HOME / "uneven.wav"
+        sound = audio.WavFile(path)
+        sound.write(pcm)
+        sound.close()
+        self.addCleanup(path.unlink)
+        wav.level_file(path)
+        even = np.fromfile(path, np.int16, offset=wav.HEADER)
+        self.assertEqual(len(even), len(pcm))
+
+        def peak(second):
+            return int(np.abs(even[second * 16000:(second + 1) * 16000].astype(int)).max())
+        for second, expected in ((5, 16000), (30, 1500), (55, 16000)):
+            self.assertAlmostEqual(peak(second), expected, delta=expected / 50)
+        self.assertLess(max(peak(i) for i in range(60)), 17000)  # the loud part next to the quiet one is not distorted
+        for n in (1, 5000):  # shorter than anything it looks at
+            short = np.full(n, -100, np.int16)
+            wav.level(short)
+            self.assertTrue((short < -900).all())
 
     def test_made_up_credits(self):
         for text, fake in (("Субтитры сделал DimaTorzok", True), ("Сделаем субтитры к лекции", False)):

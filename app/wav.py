@@ -6,6 +6,7 @@ import numpy as np
 
 RATE = 16000
 HEADER = 44  # bytes before the audio itself
+BLOCK = RATE // 4
 
 
 class WavFile:
@@ -57,17 +58,20 @@ class WavFile:
             pass
 
 
-def gain_for(peak):
-    """How many times to amplify a quiet recording so that speech detection does not miss it."""
-    return min(10.0, max(1.0, 16000 / max(1, peak)))
+def level(pcm):
+    """Evens out the volume, in place: quiet stretches get up to 10 times louder. Next to loud speech Whisper misses
+    quiet speech completely, for example a question from the back row next to the teacher's microphone."""
+    peaks = [np.abs(pcm[i:i + BLOCK].astype(np.int32)).max() for i in range(0, len(pcm), BLOCK)]
+    near = np.lib.stride_tricks.sliding_window_view(np.pad(peaks, 8), 17).max(axis=1)  # the loudest within 2 s
+    gains = np.clip(16000 / np.maximum(near, 1), 1, 10)
+    gains = np.convolve(np.pad(gains, 7, "edge"), np.ones(15) / 15, "valid")  # no sudden jumps
+    for i in range(0, len(pcm), 60 * RATE):  # by the minute, to save memory
+        part = pcm[i:i + 60 * RATE]
+        at = (i + np.arange(len(part))) / BLOCK - .5
+        part[:] = np.clip(part * np.interp(at, np.arange(len(gains)), gains), -32768, 32767)
 
 
-def boost_file(wav):
+def level_file(wav):
     pcm = np.memmap(wav, np.int16, "r+", offset=HEADER)
-    step = RATE * 60
-    peak = max(int(np.abs(pcm[i:i + step].astype(np.int32)).max()) for i in range(0, len(pcm), step))
-    gain = gain_for(peak)
-    if gain > 1.5:
-        for i in range(0, len(pcm), step):
-            pcm[i:i + step] = (pcm[i:i + step] * gain).astype(np.int16)
-        pcm.flush()
+    level(pcm)
+    pcm.flush()

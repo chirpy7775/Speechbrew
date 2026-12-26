@@ -13,7 +13,7 @@ import paths
 from engine import (
     DETECTED, BadInput, Cancelled, Failure, Stages, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu)
 from processes import kill, spawn
-from wav import HEADER, RATE, boost_file
+from wav import HEADER, RATE, level_file
 from whisper_server import FEW, Loaded, letters
 
 log = logging.getLogger("engine")
@@ -162,7 +162,7 @@ class FileJob(QThread):
         duration = (wav.stat().st_size - HEADER) / 2 / RATE
         if duration < 0.1:
             raise BadInput("The file has no audio")
-        boost_file(wav)
+        level_file(wav)
         return duration
 
     def _whisper(self, wav, duration, gpu):
