@@ -8,6 +8,7 @@ import subprocess
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import common
 from common import HOME, SOURCE, Qt, paths
@@ -94,6 +95,14 @@ class Engine(unittest.TestCase):
         job.start()
         job.wait(150000)
         self.assertEqual(shown, ["Extracting audio", "Loading model", "Transcribing", "Transcribing"])
+
+    def test_second_listening(self):
+        """The first pass lost everything: all its phrases look like made-up credits."""
+        with mock.patch.object(file_job, "is_credits", lambda text: True):
+            segments = self.file(SPEECH)
+        self.check(segments)
+        self.assertEqual(segments, sorted(segments))
+        self.assertEqual(list(paths.TMP.iterdir()), [])
 
     def test_speech_on_second_track(self):
         video = HOME / "obs.mkv"

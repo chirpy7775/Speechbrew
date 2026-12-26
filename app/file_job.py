@@ -6,6 +6,7 @@ import subprocess
 import threading
 import uuid
 
+import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 import paths
@@ -13,12 +14,16 @@ from engine import (
     DETECTED, BadInput, Cancelled, Failure, Stages, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu)
 from processes import kill, spawn
 from wav import HEADER, RATE, boost_file
+from whisper_server import FEW, Loaded, letters
 
 log = logging.getLogger("engine")
 
 DURATION = re.compile(r"^\s*Duration: (\d+):(\d+):(\d+)", re.M)
 AUDIO_TRACK = re.compile(r"^\s*Stream #\d+:\d+(?:\[\w+\])?(?:\((\w+)\))?: Audio:", re.M)
 SEGMENT = re.compile(r"^\[(\d+):(\d+):(\d+)\.(\d+) --> (\d+):(\d+):(\d+)\.(\d+)\]\s*(.*)$")
+SPEECH = re.compile(r"VAD segment \d+: start = ([\d.]+), end = ([\d.]+)")
+SHORT = 28   # s, Whisper takes this much audio in one go
+LEAST = 3    # s of speech without text that are worth listening to again
 
 
 def mix_args(info):
@@ -41,6 +46,44 @@ def check_space(info, folder):
             raise Failure(f"Not enough disk space: {need // 1_000_000} MB needed, {free // 1_000_000} MB free.")
 
 
+def unheard(segments, speech):
+    """Where people talk but there is no text or next to none. speech - where the engine heard a voice, [(start, end)].
+    Returns [(start, end, the segments that are there now)]."""
+    from_, to = np.array(speech or [(0, 0)]).T
+
+    def voice(start, end):
+        return np.maximum(0, np.minimum(to, end) - np.maximum(from_, start)).sum()
+    places, last = [], 0.0
+    for seg in [*segments, None]:
+        start, end = seg[:2] if seg else (max(last, to[-1]),) * 2
+        for a, b, inside in ((last, start, []), (start, end, [seg])):
+            if b <= a or letters(inside) >= FEW * voice(a, b):
+                continue  # nothing is missing here
+            if places and places[-1][1] >= a:
+                places[-1] = places[-1][0], b, places[-1][2] + inside
+            else:
+                places.append((a, b, inside))
+        last = max(last, end)
+    return [place for place in places if voice(*place[:2]) >= LEAST]
+
+
+def pieces(start, end, speech):
+    """Splits a place into parts that Whisper takes in one go, at the pauses where possible."""
+    parts = []
+    for a, b in speech:
+        if b <= start or a >= end:
+            continue
+        a, b = max(a - .2, start), min(b + .2, end)
+        while b > a:
+            if parts and b - parts[-1][0] <= SHORT:
+                parts[-1][1] = b
+                break
+            cut = min(b, a + SHORT)
+            parts.append([a, cut])
+            a = cut
+    return parts
+
+
 class FileJob(QThread):
     segment = Signal(object)
     progress = Signal(float)
@@ -52,7 +95,7 @@ class FileJob(QThread):
         super().__init__(parent)
         self.source, self.cfg, self.gpus = str(source), dict(cfg), gpus
         self._cancelled = False
-        self._proc = None
+        self._proc = self.server = None
         self.cpu_engine = None  # the engine process if it runs on the CPU
         self.stages = Stages()
         self.segments = []  # available after cancelling too, to save what is already transcribed
@@ -61,6 +104,8 @@ class FileJob(QThread):
     def cancel(self):
         self._cancelled = True
         kill(self._proc)
+        if self.server:  # otherwise it would finish computing what nobody needs
+            self.server.stop()
 
     def _start(self, args, **kw):
         if self._cancelled:
@@ -125,7 +170,7 @@ class FileJob(QThread):
         p = self._start([paths.WHISPER_CLI, *common_args(self.cfg, gpu), "-pp", "-f", paths.rel(wav)],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.cpu_engine = p if gpu is None else None
-        lines = []
+        lines, speech = [], []
 
         def read_log():
             for raw in p.stderr:
@@ -136,6 +181,8 @@ class FileJob(QThread):
                     self._stage(*(("Finding speech",) if "--vad" in p.args else ("Transcribing", "First text")))
                 elif "Reduced audio" in line:
                     self._stage("Transcribing", "First text")
+                elif m := SPEECH.search(line):
+                    speech.append((float(m[1]), float(m[2])))
                 else:
                     if m := DETECTED.search(line):
                         self.language = m[1]
@@ -166,6 +213,35 @@ class FileJob(QThread):
             raise Cancelled
         if code:
             raise explain(code, lines, gpu)
+        if places := unheard(segments, speech):
+            self._listen_again(wav, places, speech, gpu)
         log.info("transcribed %.0f s of audio on %s with %s: %s", duration, gpu_name(gpu, self.gpus),
                  self.cfg["model"], self.stages.told())
-        return segments
+        return self.segments
+
+    def _listen_again(self, wav, places, speech, gpu):
+        """Once in a while Whisper skips a phrase or writes made-up credits instead of it. Heard separately, it usually comes out.
+        The text that is already there is never lost: only a longer one replaces it."""
+        server = self.server = Loaded(self.cfg, self.gpus, "second listening")
+        if self._cancelled:
+            server.stop()
+        try:
+            self._stage("Loading model", "Loading model again")
+            url = server._serve(gpu)
+            self.cpu_engine = server.cpu_engine
+            self._stage("Transcribing", "Second listening")
+            for start, end, old in places:
+                new = []
+                for a, b in pieces(start, end, speech):
+                    pcm = np.fromfile(wav, np.int16, int((b - a) * RATE), offset=HEADER + int(a * RATE) * 2)
+                    new += server._clean(url, pcm, a, language=self.language)
+                log.info("second listening at %.0f-%.0f s: %d letters, was %d", start, end, letters(new), letters(old))
+                if letters(new) > letters(old):
+                    self.segments = sorted([seg for seg in self.segments if seg not in old] + new)
+        except Exception:  # not worth losing the whole transcript
+            if not self._cancelled:
+                log.exception("could not listen again")
+        finally:
+            server.stop()
+        if self._cancelled:
+            raise Cancelled

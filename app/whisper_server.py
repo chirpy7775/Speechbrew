@@ -16,7 +16,7 @@ import numpy as np
 
 import paths
 from engine import DETECTED, Cancelled, common_args, explain, gpu_name, is_credits
-from processes import spawn
+from processes import kill, spawn
 from wav import RATE, gain_for
 
 log = logging.getLogger("engine")
@@ -31,6 +31,11 @@ def window(pcm, least):
 
 def spoken(text):
     return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def letters(segments):
+    """A Chinese or Japanese character takes as long to say as about three letters."""
+    return sum(3 if char > "\u2e80" else 1 for _, _, text in segments for char in text)
 
 
 def invented(text):
@@ -98,10 +103,9 @@ class WhisperServer:
         for size in (window(pcm, 1024), 0):  # 0 is the full 30 s: slower, and on the first try no better
             answer = self._ask(url, pcm, audio_ctx=size, response_format="verbose_json", **fields)
             found = list(self._phrases(answer, length, offset))
-            letters = sum(len(text) for _, _, text in found)
-            if letters > most:
-                best, most = found, letters
-            if not answer.get("segments") or letters >= FEW * (length - 3):
+            if letters(found) > most:
+                best, most = found, letters(found)
+            if not answer.get("segments") or letters(found) >= FEW * (length - 3):
                 break
         return best
 
@@ -146,3 +150,14 @@ class WhisperServer:
             self.answered = True
             log.info("%s: the first answer took %.1f s", self.purpose, time.monotonic() - began)
         return answer
+
+
+class Loaded(WhisperServer):
+    """An engine with the model loaded, on its own."""
+
+    def __init__(self, cfg, gpus, purpose):
+        self.cfg, self.gpus, self.purpose, self._cancelled = cfg, gpus, purpose, threading.Event()
+
+    def stop(self):
+        self._cancelled.set()
+        kill(self._proc)

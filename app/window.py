@@ -434,6 +434,8 @@ class Window(QWidget):
                 other.mark("new", "Waiting")
         self.bar.setValue(0)
         watching, recording = self.shown is row, row.path.parent == paths.RECORDINGS
+        if segments:
+            row.segments = segments  # the second listening adds phrases in the middle
         try:
             state, text, message = self.file_outcome(row, segments, job.segments, error, stopping)
         except Exception as e:  # whatever happens, the queue must go on

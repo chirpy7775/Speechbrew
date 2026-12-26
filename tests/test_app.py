@@ -7,6 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import common
 from common import HOME, audio, np, paths, spin, until
@@ -543,6 +544,20 @@ class App(unittest.TestCase):
         self.assertTrue(until(lambda: w.job, 5))
         self.assertIn("Recording", FakeJob.made[-1].source.name)
         w.settings.live.setChecked(True)
+
+    def test_phrases_added_at_the_end_of_work_take_their_place(self):
+        class Again(FakeJob):
+            def run(self):
+                for seg in (HEARD[0], (50, 60, "Конец.")):
+                    self.segments.append(seg)
+                    self.segment.emit(seg)
+                self.segments = [HEARD[0], (20, 30, "Середина."), (50, 60, "Конец.")]
+                self.done.emit(self.segments, "")
+        file_job.FileJob = Again
+        w = self.window()
+        self.transcribe(w, self.lesson / "again.mp3")
+        for text in (w.panel.text.toPlainText(), (self.lesson / "again.txt").read_text("utf-8-sig")):
+            self.assertRegex(text, r"(?s)^Первая.*Середина\..*Конец\.")
 
     def test_unexpected_error_does_not_stop_the_queue(self):
         w, real, calls = self.window(), export.FORMATS["srt"], []
@@ -1108,6 +1123,68 @@ class Pure(unittest.TestCase):
             file_job.check_space("  Duration: N/A, bitrate: N/A", HOME)
         finally:
             file_job.shutil.disk_usage = real
+
+    def test_finds_speech_without_text(self):
+        full, speech = "слово " * 10, [(0, 5), (6, 12), (20, 26), (40, 44), (60, 62)]
+        first, thin, tail = (0, 5, full), (6, 12, "Аминь."), (20, 26, full)
+        self.assertEqual(file_job.unheard([first, (6, 12, full), tail, (40, 44, full)], speech), [])  # 2 s are not worth it
+        self.assertEqual(file_job.unheard([first, thin, tail], speech), [(6, 12, [thin]), (26, 62, [])])
+        self.assertEqual(file_job.unheard([first, tail], speech), [(5, 20, []), (26, 62, [])])
+        self.assertEqual(file_job.unheard([(3, 5, full), thin], [(0, 12)]), [(0, 3, []), (5, 12, [thin])])
+        self.assertEqual(file_job.unheard([], speech), [(0, 62, [])])
+        self.assertEqual(file_job.unheard([(0, 5, "我们今天开始上课吧大家好")], [(0, 5)]), [])
+        self.assertEqual(file_job.unheard([first], []), [])  # Skip silence is off: where the speech is, nobody knows
+
+    def test_pieces_fit_into_one_go(self):
+        self.assertEqual(file_job.pieces(5, 20, [(0, 5), (6, 12), (13, 19), (30, 40)]), [[5.8, 19.2]])
+        self.assertEqual(file_job.pieces(0, 90, [(1, 20), (22, 40), (41, 45)]), [[.8, 20.2], [21.8, 45.2]])
+        self.assertEqual(file_job.pieces(0, 70, [(0, 70)]), [[0, 28], [28, 56], [56, 70]])
+
+    def listen_again(self, answer):
+        """A file where the engine lost the second of three phrases."""
+        sound = audio.WavFile(HOME / f"{time.monotonic_ns()}.wav")
+        sound.write(np.zeros(30 * 16000, np.int16))
+        sound.close()
+        self.addCleanup(sound.path.unlink)
+        before, after = (0, 9, "Начало."), (20, 30, "Конец.")
+        job, stopped = file_job.FileJob(sound.path, {"language": "ru", "model": "m"}, []), []
+        job.segments = [before, (10, 19, "Да."), after]
+
+        class Loaded:
+            cpu_engine = "engine"
+            _serve = stop = lambda *a: stopped.append(1)
+
+            def __init__(self, *a):
+                pass
+
+            def _clean(self, url, pcm, offset, language):
+                return answer(job, len(pcm) / 16000, offset, language)
+        with mock.patch.object(file_job, "Loaded", Loaded):
+            try:
+                job._listen_again(sound.path, [(10, 19, [job.segments[1]])], [(10, 19)], None)
+            finally:
+                self.assertGreaterEqual(len(stopped), 2)  # started and closed
+                self.assertEqual((job.segments[0], job.segments[-1]), (before, after))
+        return job.segments[1:-1]
+
+    def test_second_listening_only_adds(self):
+        def answer(text):
+            return lambda job, length, offset, language: [(offset, offset + length, text)] if text else []
+        self.assertEqual(self.listen_again(answer("Середина.")), [(10, 19, "Середина.")])
+        self.assertEqual(self.listen_again(answer("Э")), [(10, 19, "Да.")])
+        self.assertEqual(self.listen_again(answer("")), [(10, 19, "Да.")])
+
+    def test_second_listening_can_fail_or_be_cancelled(self):
+        def crash(job, *a):
+            raise ConnectionResetError
+        with self.assertLogs("engine", "ERROR"):
+            self.assertEqual(self.listen_again(crash), [(10, 19, "Да.")])
+
+        def cancel(job, *a):
+            job.cancel()
+            raise ConnectionResetError
+        with self.assertRaises(engine.Cancelled), self.assertNoLogs("engine", "ERROR"):
+            self.listen_again(cancel)
 
     def test_made_up_credits(self):
         for text, fake in (("Субтитры сделал DimaTorzok", True), ("Сделаем субтитры к лекции", False)):

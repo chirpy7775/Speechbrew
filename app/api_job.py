@@ -6,27 +6,14 @@ import time
 import numpy as np
 
 from engine import Cancelled, Failure, explain, gpu_name
-from file_job import FileJob
-from processes import freeze, kill
+from file_job import SHORT, FileJob
+from processes import freeze
 from wav import HEADER
-from whisper_server import WhisperServer
+from whisper_server import Loaded
 
 log = logging.getLogger("engine")
-SHORT = 28   # s, Whisper takes this much audio in one go
 KEEP = 300   # s, how long to keep the model in memory after the last short request
 SLICE = 20   # s, how often a long request and a file swap places on the CPU
-
-
-class Loaded(WhisperServer):
-    """An engine with the model loaded."""
-    purpose = "API"
-
-    def __init__(self, cfg, gpus):
-        self.cfg, self.gpus, self._cancelled = cfg, gpus, threading.Event()
-
-    def stop(self):
-        self._cancelled.set()
-        kill(self._proc)
 
 
 class Keeper:
@@ -44,7 +31,7 @@ class Keeper:
             alive = self.server and self.server._proc and self.server._proc.poll() is None
             if not alive or self.suits != suits:
                 self._drop()
-                self.server, self.suits = Loaded(cfg, gpus), suits
+                self.server, self.suits = Loaded(cfg, gpus, "API"), suits
                 self.server.url = ""
             self.used = time.monotonic()
             return self.server
@@ -64,12 +51,7 @@ class Keeper:
 class ApiJob(FileJob):
     def __init__(self, source, cfg, gpus, keeper):
         super().__init__(source, cfg, gpus)
-        self.keeper, self.server = keeper, None
-
-    def cancel(self):
-        super().cancel()
-        if self.server:  # otherwise it would finish computing what nobody needs
-            self.server.stop()
+        self.keeper = keeper
 
     def _whisper(self, wav, duration, gpu):
         if duration > SHORT:
