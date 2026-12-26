@@ -9,7 +9,8 @@ import uuid
 from PySide6.QtCore import QThread, Signal
 
 import paths
-from engine import Cancelled, Failure, Stages, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu
+from engine import (
+    DETECTED, BadInput, Cancelled, Failure, Stages, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu)
 from processes import kill, spawn
 from wav import HEADER, RATE, boost_file
 
@@ -52,8 +53,10 @@ class FileJob(QThread):
         self.source, self.cfg, self.gpus = str(source), dict(cfg), gpus
         self._cancelled = False
         self._proc = None
+        self.cpu_engine = None  # the engine process if it runs on the CPU
         self.stages = Stages()
         self.segments = []  # available after cancelling too, to save what is already transcribed
+        self.language, self.duration, self.failure = cfg["language"], 0.0, None  # details for the API
 
     def cancel(self):
         self._cancelled = True
@@ -75,7 +78,7 @@ class FileJob(QThread):
         wav = paths.TMP / f"{uuid.uuid4().hex}.wav"
         try:
             self._stage("Extracting audio")
-            duration = self._extract(wav)
+            duration = self.duration = self._extract(wav)
             result = gpu_then_cpu(lambda gpu: self._whisper(wav, duration, gpu),
                                   pick_gpu(self.cfg["device"], self.gpus), self._switched_to_cpu)
             self.done.emit(result, "")
@@ -83,6 +86,7 @@ class FileJob(QThread):
             self.done.emit(None, "")
         except Exception as e:  # otherwise the window would show it as running forever
             log.exception("could not transcribe %s", self.source)
+            self.failure = e
             self.done.emit([], str(e) or type(e).__name__)
         finally:
             try:
@@ -108,11 +112,11 @@ class FileJob(QThread):
             raise Cancelled
         if p.returncode or not wav.exists():
             if "does not contain any stream" in err or "matches no streams" in err:
-                raise Failure("The file has no audio track")
-            raise Failure("Could not read the file. " + (err.splitlines()[-1] if err else ""))
+                raise BadInput("The file has no audio track")
+            raise BadInput("Could not read the file. " + (err.splitlines()[-1] if err else ""))
         duration = (wav.stat().st_size - HEADER) / 2 / RATE
         if duration < 0.1:
-            raise Failure("The file has no audio")
+            raise BadInput("The file has no audio")
         boost_file(wav)
         return duration
 
@@ -120,6 +124,7 @@ class FileJob(QThread):
         self._stage("Loading model")
         p = self._start([paths.WHISPER_CLI, *common_args(self.cfg, gpu), "-pp", "-f", paths.rel(wav)],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.cpu_engine = p if gpu is None else None
         lines = []
 
         def read_log():
@@ -132,6 +137,8 @@ class FileJob(QThread):
                 elif "Reduced audio" in line:
                     self._stage("Transcribing", "First text")
                 else:
+                    if m := DETECTED.search(line):
+                        self.language = m[1]
                     lines.append(line)
                     del lines[:-200]
             p.stderr.close()

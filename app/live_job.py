@@ -1,27 +1,21 @@
 """Text during recording. While a phrase is being said, whisper-server transcribes it from its start again and again:
 this is the draft. When the phrase ends, it is transcribed properly and never revisited."""
 import difflib
-import io
-import json
 import logging
 import os
 import re
-import socket
-import subprocess
 import threading
 import time
-import urllib.request
-import uuid
-import wave
 
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 import fast_draft
 import paths
-from engine import Cancelled, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu
-from processes import kill, spawn
-from wav import HEADER, RATE, gain_for
+from engine import Cancelled, gpu_then_cpu, pick_gpu
+from processes import kill
+from wav import HEADER, RATE
+from whisper_server import WhisperServer, invented, spoken, window
 
 log = logging.getLogger("engine")
 
@@ -53,25 +47,10 @@ def phrase_end(pcm):
     return best * FRAME
 
 
-def window(pcm, least):
-    """How much audio Whisper should listen to. By default it always computes 30 s, but a phrase only needs its own length
-    plus a margin, which is 1.5-3 times faster. Too short a window makes it repeat itself. 50 units per second."""
-    return min(1500, max(least, -(-(len(pcm) + 2 * RATE) * 50 // RATE // 64) * 64))
-
-
 def without_loops(text):
     """On a short window Whisper sometimes repeats the same thing in a row. Keep it once."""
     text = re.sub(r"(?<!\S)(\S+(?: \S+){2,}?)(?: \1)+(?!\S)", r"\1", text)
     return re.sub(r"(?<!\S)(\S+(?: \S+)?)(?: \1){2,}(?!\S)", r"\1", text)  # people repeat a word or two in a row as well
-
-
-def spoken(text):
-    return " ".join(re.findall(r"\w+", text.lower()))
-
-
-def invented(text):
-    """Phrases that Whisper makes up in pauses."""
-    return is_credits(text) or spoken(text) == "продолжение следует"
 
 
 def unsaid(draft, clean):
@@ -99,7 +78,7 @@ def find_cut(pcm, final):
     return (best or half + int(smooth.argmin()) + 2) * FRAME
 
 
-class LiveJob(QThread):
+class LiveJob(QThread, WhisperServer):
     """Reads the growing WAV from disk, so falling behind does not pile up in memory."""
     segment = Signal(object)
     draft = Signal(object)  # start of the phrase still being said, replaces the previous draft. None - there is none
@@ -112,10 +91,8 @@ class LiveJob(QThread):
         self.wav, self.cfg, self.gpus = wav, dict(cfg), gpus
         self._finish = threading.Event()
         self._cancelled = threading.Event()
-        self._proc = None
         self.segments = []
         self.fast = None  # a separate engine for drafts, if it is turned on
-        self.answered = False  # the engine's first answer can be slow, its time goes to the log
         self.lock = threading.RLock()  # so that its draft does not overtake the final text of the same phrase
         self.drafting = paths.VAD_MODEL.exists()  # without speech detection the draft makes up phrases on silence
         self.cost = 2.0  # s, how long the final transcription of a phrase takes
@@ -159,45 +136,9 @@ class LiveJob(QThread):
             kill(self._proc)
 
     def _serve(self, gpu):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        lines = []
         # the CPU needs more rest, everything else runs on it too. And a GPU warms up the first time
         self.rest, self.tries = (3, 1) if gpu is None else (1.5, 2)
-        if self._cancelled.is_set():
-            raise Cancelled
-        args = common_args(self.cfg, gpu)
-        if self.drafting and "-vm" not in args:
-            args += ["-vm", paths.rel(paths.VAD_MODEL)]
-        began = time.monotonic()
-        p = self._proc = spawn([paths.WHISPER_SERVER, *args, "-nlp", "--host", "127.0.0.1", "--port", port],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-        def read_log():
-            for raw in p.stderr:
-                lines.append(raw.decode("utf-8", "replace").rstrip())
-                del lines[:-200]
-            p.stderr.close()
-        reader = threading.Thread(target=read_log, daemon=True)
-        reader.start()
-        self._http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        url = f"http://127.0.0.1:{port}"
-        while True:
-            if self._cancelled.is_set():
-                raise Cancelled
-            if p.poll() is not None:
-                reader.join(2)
-                raise explain(p.returncode, lines, gpu)
-            try:
-                with self._http.open(url + "/health", timeout=2) as r:
-                    if r.status == 200:
-                        log.info("live text on %s with %s: loading model %.1f s", gpu_name(gpu, self.gpus),
-                                 self.cfg["model"], time.monotonic() - began)
-                        return url
-            except OSError:
-                pass
-            time.sleep(0.2)
+        return super()._serve(gpu)
 
     def _loop(self, url, segments):
         pos = due = slow = 0
@@ -273,43 +214,3 @@ class LiveJob(QThread):
                            token_timestamps="false", beam_size=1, best_of=1, temperature_inc=0)
         text = without_loops(" ".join(answer.get("text", "").split()))
         return (offset, offset + len(pcm) / RATE, text) if text and not invented(text) else None
-
-    def _clean(self, url, pcm, offset):
-        length = max(len(pcm) / RATE, 1.25)
-        answer = self._ask(url, pcm, audio_ctx=window(pcm, 1024), response_format="verbose_json")
-        said = ""
-        for s in answer.get("segments", []):
-            text, start, end = s["text"].strip(), min(s["start"], length), min(s["end"], length)
-            if end - start < 0.2 and spoken(text) in said:
-                continue  # a repeat of what was already said, with no room for it in the audio
-            said += spoken(text) + " "
-            if text and not invented(text):
-                yield (offset + start, offset + end, text)
-
-    def _ask(self, url, pcm, **fields):
-        peak = int(np.abs(pcm.astype(np.int32)).max(initial=0))
-        if peak <= 60:  # complete silence
-            return {}
-        pcm = (pcm * gain_for(peak)).astype(np.int16)
-        # Whisper handles fragments shorter than a second badly
-        if len(pcm) < RATE * 5 // 4:
-            pcm = np.pad(pcm, (0, RATE * 5 // 4 - len(pcm)))
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(RATE)
-            w.writeframes(pcm.tobytes())
-        b = uuid.uuid4().hex
-        body = ("".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
-                + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
-                f'Content-Type: audio/wav\r\n\r\n').encode() + buf.getvalue() + f"\r\n--{b}--\r\n".encode()
-        request = urllib.request.Request(url + "/inference", body,
-                                         {"Content-Type": f"multipart/form-data; boundary={b}"})
-        began = time.monotonic()
-        with self._http.open(request, timeout=900) as r:
-            answer = json.loads(r.read().decode("utf-8", "replace"))
-        if not self.answered:
-            self.answered = True
-            log.info("live text: the first answer took %.1f s", time.monotonic() - began)
-        return answer

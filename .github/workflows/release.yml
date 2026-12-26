@@ -47,7 +47,7 @@ jobs:
           exit $LASTEXITCODE
       - name: Test without the engine
         run: |
-          foreach ($t in 'export', 'settings', 'app', 'audio') {
+          foreach ($t in 'export', 'settings', 'app', 'api', 'audio') {
             & Speechbrew\runtime\python\python.exe -X utf8 -B -s "src\tests\test_$t.py"
             if ($LASTEXITCODE) { exit 1 }
           }

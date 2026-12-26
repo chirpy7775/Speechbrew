@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QSplitter, QTabWidget,
     QVBoxLayout, QWidget)
 
+import api
 import audio
 import devices
 import export
@@ -19,6 +20,7 @@ import live_job
 import models
 import paths
 import warm_up
+from api_tab import ApiTab
 from engine import pick_gpu
 from models_dialog import ModelsDialog
 from progress import Progress
@@ -59,7 +61,7 @@ QLabel#warn { color: #d9822b; }
 
 class Window(QWidget):
     """There is one engine: it is busy either with a file (job) or with live text (live). Live text matters more.
-    What to do next is always decided by next_file."""
+    What to do next is always decided by next_file. API requests have their own engine, run by Api itself."""
     gpus_found = Signal(object)
     folder_scanned = Signal(object, bool)
 
@@ -87,7 +89,10 @@ class Window(QWidget):
         self.resize(1040, 680)
         self.settings = SettingsTab(self.cfg)
         self.panel = TranscriptPanel(self.cfg)
-        self.models_dialog = ModelsDialog(self, self.busy)
+        self.api = api.Api(self.cfg, lambda: None if self.probing or self.warm else self.gpus,
+                           lambda: self.job or self.live, self)
+        self.api_tab = ApiTab(self.cfg, self.api)
+        self.models_dialog = ModelsDialog(self, lambda: self.busy() or self.api.busy())
         self._build()
 
         self.settings.models_asked.connect(self.show_models)
@@ -108,6 +113,7 @@ class Window(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._queue_tab(), "Queue")
         self.tabs.addTab(self.settings, "Settings")
+        self.tabs.addTab(self.api_tab, "API")
         split = QSplitter()
         split.addWidget(self.tabs)
         split.addWidget(self.panel)
@@ -232,7 +238,7 @@ class Window(QWidget):
         if self.warm:
             if self.warm.mark != wanted:  # another one was chosen, gpu_prepared will continue
                 self.warm.cancel()
-        elif wanted and wanted not in self.cfg["prepared"] and not self.busy() and not self.closing:
+        elif wanted and wanted not in self.cfg["prepared"] and not (self.busy() or self.api.busy() or self.closing):
             self.warm = warm_up.WarmUp(self.cfg, gpu, self.gpus, self)
             self.warm.done.connect(self.gpu_prepared)
             self.warm.start()
@@ -653,14 +659,17 @@ class Window(QWidget):
         self.add_files([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
 
     def closeEvent(self, event):
-        if self.busy():
+        if self.busy() or self.api.busy():
             text = "Transcription is still running. Stop it and exit? The text so far will be saved."
+            if not self.busy():
+                text = "Another program is waiting for its text from the API. Stop and exit?"
             if self.recorder:
                 text = "Recording is in progress. Stop it and exit? The audio and the text so far will be saved."
             if QMessageBox.question(self, "Exit", text) != QMessageBox.Yes:
                 return event.ignore()
         self.closing, self.live_soon = True, False
         self.models_dialog.stop()
+        self.api.close()
         if self.recorder:
             self.recorder.stop()
             self.recorder.wait(20000)

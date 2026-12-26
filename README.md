@@ -40,6 +40,39 @@ With **Redo the whole recording when it ends** on, the recording is transcribed 
 
 Click **Models…** in **Settings** to download others. You can also put your own whisper.cpp `.bin` model into the `models` folder.
 
+## API for other programs
+
+The **API** tab lets other programs send audio to Speechbrew and get the text back. It is off by default. It works like the OpenAI transcription API, so a program that supports that one usually needs only three things:
+
+- Base URL: the address from the tab, for example `http://127.0.0.1:8484/v1`. If the program asks for the full address, add `/audio/transcriptions`.
+- Model: `whisper-1` means the model chosen in **Settings**. The names of the other downloaded models are at `/v1/models`.
+- API key: the one from the tab. If it is empty there, any text will do.
+
+```
+curl http://127.0.0.1:8484/v1/audio/transcriptions -F file=@lecture.mp3 -F model=whisper-1 -F response_format=srt
+```
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8484/v1", api_key="any")
+print(client.audio.transcriptions.create(model="whisper-1", file=open("lecture.mp3", "rb")).text)
+```
+
+| Field | Meaning |
+|---|---|
+| `file` | audio or video in any format the queue accepts, no size limit |
+| `model` | `whisper-1` or a name from `/v1/models` |
+| `language` | two-letter code or `auto`; without it, the language from **Settings** |
+| `response_format` | `json` (default), `text`, `srt`, `vtt` or `verbose_json` with the time of each phrase |
+
+Requests are handled one at a time, but they do not wait for the queue or a recording: both go on together, only slower. Without a GPU they take turns on the processor: a request goes first and the file waits for it, or they swap every 20 seconds if the request is long. After a short request (up to 28 seconds of audio) the model stays in memory for 5 minutes, about 1 GB, so that the next ones are answered faster. The other options, such as **Mode** and **Skip silence**, come from **Settings**. Texts go only to the program that asked and are not saved. The answer comes when the whole file is done, so for long recordings raise the timeout in the other program.
+
+To use it from other devices, set **Available to** to **Local network** and allow access if Windows asks. Set an API key too, otherwise anyone on that network can use it. The connection is not encrypted, so do not open the port to the internet.
+
+`prompt` and `temperature` are accepted but not used: with a prompt Whisper can silently skip whole sentences.
+
+Not supported: word timestamps, streaming (the text comes in one piece), translation, and web pages that call the API straight from the browser.
+
 ## Troubleshooting
 
 - Quiet speech goes missing: turn off **Skip silence**.

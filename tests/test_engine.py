@@ -1,14 +1,18 @@
 """Real transcription. Needs a built program: the Speechbrew folder next to the sources
 or its path in the SPEECHBREW_BUILD variable."""
+import http.client
+import json
 import os
 import shutil
 import subprocess
+import time
 import unittest
 from pathlib import Path
 
 import common
 from common import HOME, SOURCE, Qt, paths
 
+import api
 import devices
 import engine
 import export
@@ -105,6 +109,43 @@ class Engine(unittest.TestCase):
         if self.gpus:  # on the build machine's CPU the drafts may not keep up
             self.assertNotIn(shown[0], segments)
         self.assertIsNone(shown[-1])
+
+    def test_api_alongside_a_file(self):
+        """Real requests over the network while a queue file is being transcribed."""
+        cfg = {**self.cfg, "accurate": False, "api": True, "api_network": False, "api_key": "k", "api_port": 0}
+        server = api.Api({**cfg, "language": "auto"}, lambda: self.gpus, lambda: job)
+        server.listen()
+        self.addCleanup(server.close)
+        job = None
+
+        def ask(**fields):
+            head = '--b\r\nContent-Disposition: form-data; name='
+            body = "".join(f'{head}"{k}"\r\n\r\n{v}\r\n' for k, v in fields.items()) + f'{head}"file"; filename="a.mp3"\r\n\r\n'
+            body = body.encode() + SPEECH.read_bytes() + b"\r\n--b--\r\n"
+            c = http.client.HTTPConnection("127.0.0.1", server.server.server_address[1], timeout=300)
+            c.request("POST", "/v1/audio/transcriptions", body,
+                      {"Content-Type": "multipart/form-data; boundary=b", "Authorization": "Bearer k"})
+            return c.getresponse().read().decode()
+        long = HOME / "long.wav"
+        self.ffmpeg("-stream_loop", "4", "-i", SPEECH, long)
+        job = file_job.FileJob(long, cfg, self.gpus)
+        out = self.run_job(job)
+        answer = json.loads(ask(response_format="verbose_json"))
+        together = job.isRunning()
+        self.check([(s["start"], s["end"], s["text"]) for s in answer["segments"]])
+        self.assertEqual(answer["language"], "ru")
+        self.assertAlmostEqual(answer["duration"], 20, delta=5)
+        answer = ask(response_format="srt", prompt="Революция. Блюла святыню. Полувека.")
+        self.assertRegex(answer, r"^1\n00:00:0\d,\d+ --> ")
+        self.check([(0, 0, answer)])  # with this prompt Whisper used to lose the start of the recording
+        began = time.monotonic()
+        self.check([(0, 0, ask(response_format="text"))])
+        print("20 s of speech, model already in memory:", round(time.monotonic() - began, 1), "s")
+        job.wait(300000)
+        self.assertEqual(out[0][1], "")
+        self.check(out[0][0])
+        self.assertTrue(together, "the file finished before the request")
+        self.assertEqual(list(paths.TMP.iterdir()), [])
 
     def test_damaged_model(self):
         (paths.MODELS / "cut.bin").write_bytes((paths.MODELS / MODEL).read_bytes()[:50_000_000])

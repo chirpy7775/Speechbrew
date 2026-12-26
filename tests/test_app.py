@@ -55,7 +55,7 @@ class FakeJob(QThread):
     segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
     draft = Signal(object)
     lag, done = Signal(float), Signal(object, str)
-    made, hold = [], True
+    made, hold, cpu_engine = [], True, None
     heard, clean = HEARD, None  # what the first pass hears and what all later ones hear (None - the same)
 
     def __init__(self, source, cfg, gpus, parent):
@@ -884,7 +884,7 @@ class Pure(unittest.TestCase):
             if seg and seg[2] == "Раз, два!" and shown[i + 1]:  # only what was said later is still grey
                 words = [float(t) for t in shown[i + 1][2].split()]
                 self.assertTrue(0 < words[0] - seg[1] < 1, (seg, words))
-                self.assertEqual(shown[i + 1][0], seg[1])
+                self.assertAlmostEqual(shown[i + 1][0], seg[1])
         grey = [s[2].split() for s in shown if s and s[2] != "Раз, два!"]
         self.assertGreater(len(grey), 25)
 

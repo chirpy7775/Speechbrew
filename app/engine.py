@@ -11,6 +11,8 @@ CUE = 80  # characters per phrase: a single subtitle holds no more
 # Credits that Whisper makes up on silence and music.
 CREDITS = re.compile(r"dimatorzok|^\W*(редактор субтитров|субтитры (сделал|создавал|подогнал|делал))", re.I)
 
+DETECTED = re.compile(r"auto-detected language: (\w+)")
+
 
 class Failure(Exception):
     pass
@@ -18,6 +20,10 @@ class Failure(Exception):
 
 class BadModel(Failure):
     """The model is missing or its file is damaged. The GPU is not to blame, so there is no point in retrying on the CPU."""
+
+
+class BadInput(Failure):
+    """The file itself is the problem: another GPU or model will not help."""
 
 
 class Cancelled(Exception):

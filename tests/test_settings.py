@@ -19,7 +19,7 @@ class Stored(unittest.TestCase):
 
     def test_wrong_values_are_replaced_by_defaults(self):
         wrong = {"formats": ["txt", "docx"], "device": "gpu:first", "source": "radio", "language": "xx",
-                 "threads": -1, "accurate": "yes", "unknown": 1, "prepared": [1]}
+                 "threads": -1, "accurate": "yes", "unknown": 1, "prepared": [1], "api": 1, "api_port": 70000, "api_key": "ключ"}
         self.path.write_text(json.dumps({**wrong, "model": "mine.bin"}), "utf-8")
         self.assertEqual(Settings(), {**DEFAULTS, "model": "mine.bin"})
         for text in ('{"language": "en', "[]", "", '{"formats": [["txt"]]}'):
