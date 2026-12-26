@@ -1,10 +1,12 @@
 import contextlib
+import hashlib
 import json
 import re
 import socket
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -102,14 +104,17 @@ class FakeWarmUp(QThread):
 
 class FakeDownload(QThread):
     """Replaces model download: puts the file in place at once or reports an error."""
-    progress, done = Signal(int), Signal(str)
-    error = ""
+    progress, done = Signal(str, float), Signal(str)
+    error, hold = "", False
 
     def __init__(self, model, parent):
         super().__init__(parent)
         self.model = model
 
     def run(self):
+        self.progress.emit("Half of it", .5)
+        while FakeDownload.hold:
+            time.sleep(.02)
         if not self.error:
             (paths.MODELS / self.model.file).write_bytes(b"x")
         self.done.emit(self.error)
@@ -458,6 +463,44 @@ class App(unittest.TestCase):
         finally:
             models.Download, FakeDownload.error = real, ""
             paths.NEMO.unlink()
+            file.unlink(missing_ok=True)
+
+    def test_download_is_visible_in_the_main_window(self):
+        real, models.Download = models.Download, FakeDownload
+        file = paths.MODELS / "ggml-tiny-q5_1.bin"
+        try:
+            w = self.window()
+            dialog = w.models_dialog
+
+            def download(error="", closed=True):
+                FakeDownload.error, FakeDownload.hold = error, True
+                w.show_models()
+                dialog.select(file.name)
+                dialog.toggle_download()
+                self.assertTrue(until(lambda: w.loading_text.text() == "Half of it", 5))
+                for tab in range(w.tabs.count()):
+                    w.tabs.setCurrentIndex(tab)
+                    self.assertTrue(w.loading_bar.isVisible())
+                self.assertEqual((w.loading_bar.value(), dialog.bar.value(), dialog.message.text()), (500, 500, "Half of it"))
+                self.assertTrue(dialog.bar.isVisible())
+                if closed:
+                    dialog.close()
+                FakeDownload.hold = False
+                self.assertTrue(until(lambda: not dialog.download, 5))
+                self.assertFalse(dialog.bar.isVisible())
+                return w.loading.isVisible() and w.loading_text.text()
+            self.assertFalse(w.loading.isVisible())
+            self.assertFalse(download("no internet", closed=False))  # the Models window has told it already
+            self.assertEqual(download("no internet"), "no internet")
+            self.assertFalse(w.loading_bar.isVisible())
+            w.show_models()
+            self.assertFalse(w.loading.isVisible())
+            self.assertEqual(dialog.message.text(), "no internet")
+            self.assertEqual(download(), "Tiny downloaded")
+            w.hide_download()  # in 10 s it goes away by itself
+            self.assertFalse(w.loading.isVisible())
+        finally:
+            models.Download, FakeDownload.error, FakeDownload.hold = real, "", False
             file.unlink(missing_ok=True)
 
     def test_recording_does_not_need_another_tab(self):
@@ -1186,6 +1229,75 @@ class Pure(unittest.TestCase):
             raise ConnectionResetError
         with self.assertRaises(engine.Cancelled), self.assertNoLogs("engine", "ERROR"):
             self.listen_again(cancel)
+
+    def test_download_shows_time_left_and_resumes(self):
+        data = bytes(range(256)) * 8192  # 2 MB, in 8 blocks
+        asked, stop_at = [], [None]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                start = int((self.headers["Range"] or "bytes=0-")[6:-1])
+                asked.append(start)
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(data) - start))
+                self.end_headers()
+                for i in range(start, len(data), 1 << 18):
+                    if i == stop_at[0]:
+                        return  # the connection drops
+                    self.wfile.write(data[i:i + (1 << 18)])
+                    self.wfile.flush()
+                    time.sleep(.6)
+
+            def log_message(self, *a):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        file = paths.MODELS / "test.bin"
+        self.addCleanup(lambda: file.unlink(missing_ok=True))
+
+        def download(sha=None):
+            job = models.Download(models.Model(file.name, "Test", len(data), sha or hashlib.sha256(data).hexdigest(), "",
+                                               f"http://127.0.0.1:{server.server_address[1]}/"))
+            shown, out = [], []
+            job.progress.connect(lambda *a: shown.append(a), Qt.DirectConnection)
+            job.done.connect(out.append, Qt.DirectConnection)
+            job.start()
+            self.assertTrue(job.wait(20000))
+            return shown, out[0]
+        stop_at[0] = 1 << 19
+        shown, error = download()
+        self.assertTrue(error)
+        self.assertFalse(file.exists())
+        self.assertEqual(shown[0], ("Downloading Test: 0 MB of 2 MB", 0))
+        stop_at[0] = None
+        shown, error = download()
+        self.assertEqual((error, asked, file.read_bytes() == data), ("", [0, 1 << 19], True))
+        self.assertEqual(shown[0], ("Downloading Test: 1 MB of 2 MB", .25))
+        self.assertEqual(shown[-1], ("Checking Test", 1))
+        self.assertRegex(shown[-2][0], r"^Downloading Test: 2 MB of 2 MB, about 0:00:0[01] left$")
+        self.assertEqual([f for _, f in shown], sorted(f for _, f in shown))
+        file.unlink()
+        self.assertIn("damaged", download("0" * 64)[1])
+        self.assertEqual(list(paths.MODELS.glob("test*")), [])
+
+    def test_time_left_of_a_download(self):
+        job, now = models.Download(models.Model("x", "Big", 3_000_000_000, "", "")), [0]
+        shown = []
+        job.progress.connect(lambda text, f: shown.append(text), Qt.DirectConnection)
+        with mock.patch.object(models.time, "monotonic", lambda: now[0]):
+            have = 0
+            for now[0] in range(100):  # 10 MB/s, then it slows down to 1
+                have += 10_000_000 if now[0] < 50 else 1_000_000
+                job._tell(have)
+            self.assertEqual(shown[1], "Downloading Big: 20 MB of 3.0 GB")
+            self.assertEqual(shown[40], "Downloading Big: 410 MB of 3.0 GB, about 0:04:19 left")
+            self.assertEqual(shown[99], "Downloading Big: 550 MB of 3.0 GB, about 0:40:50 left")
+            now[0] += 60  # it hung for a while
+            job._tell(have)
+            job._tell(have + 5)  # not more often than twice a second
+            self.assertEqual(shown[100:], ["Downloading Big: 550 MB of 3.0 GB"])
 
     def test_quiet_speech_gets_louder(self):
         loud, quiet = (np.sin(np.arange(20 * 16000) / 20) * volume for volume in (15000, 150))

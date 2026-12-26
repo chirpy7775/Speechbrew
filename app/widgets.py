@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QComboBox, QLabel, QSizePolicy
+from PySide6.QtWidgets import QComboBox, QLabel, QProgressBar, QSizePolicy
 
 import paths
 
@@ -46,6 +46,16 @@ class Choice(QComboBox):
             self.addItem(title, value)
         self.setCurrentIndex(max(0, self.findData(current)))
         self.blockSignals(False)
+
+
+class Bar(QProgressBar):
+    """A thin line without text."""
+
+    def __init__(self, maximum):
+        super().__init__()
+        self.setRange(0, maximum)
+        self.setTextVisible(False)
+        self.setMaximumHeight(8)
 
 
 class Note(QLabel):

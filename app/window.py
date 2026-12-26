@@ -8,8 +8,8 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QSplitter, QTabWidget,
-    QVBoxLayout, QWidget)
+    QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QTabWidget, QVBoxLayout,
+    QWidget)
 
 import api
 import audio
@@ -30,7 +30,7 @@ from settings import Settings
 from settings_tab import SettingsTab
 from transcript_panel import TranscriptPanel
 from wav import HEADER
-from widgets import Note, keep_awake, open_path, red_dot, set_danger
+from widgets import Bar, Note, keep_awake, open_path, red_dot, set_danger
 
 log = logging.getLogger("window")
 
@@ -102,6 +102,7 @@ class Window(QWidget):
         self.settings.engine_changed.connect(self.prepare_gpu)
         self.panel.folder_asked.connect(self.open_transcripts)
         self.models_dialog.changed.connect(self.models_changed)
+        self.models_dialog.moved.connect(self.show_download)
         self.gpus_found.connect(self.set_gpus)
         self.folder_scanned.connect(self.add_found)
         self.check_sound()
@@ -124,6 +125,25 @@ class Window(QWidget):
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(10)
         root.addWidget(split, 1)
+        root.addWidget(self._download_strip())
+
+    def _download_strip(self):
+        """The Models window may be closed, so a model download is visible here too, on any tab."""
+        self.loading = QWidget()
+        box = QVBoxLayout(self.loading)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.loading_bar = Bar(1000)
+        box.addWidget(self.loading_bar)
+        row = QHBoxLayout()
+        self.loading_text = QLabel()
+        self.loading_text.setWordWrap(True)
+        row.addWidget(self.loading_text, 1)
+        manage = QPushButton("Models…")
+        manage.clicked.connect(self.show_models)
+        row.addWidget(manage)
+        box.addLayout(row)
+        self.loading.hide()
+        return self.loading
 
     def _queue_tab(self):
         tab = QWidget()
@@ -136,10 +156,7 @@ class Window(QWidget):
         self.queue.row_chosen.connect(self.show_row)
         self.queue.transcribe_asked.connect(self.transcribe)
         box.addWidget(self.queue, 1)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setMaximumHeight(8)
+        self.bar = Bar(1000)
         box.addWidget(self.bar)
         self.file_status = Note()
         box.addWidget(self.file_status)
@@ -170,10 +187,7 @@ class Window(QWidget):
         self.rec.clicked.connect(self.toggle_record)
         self.clock = QLabel("0:00:00")
         self.clock.setObjectName("clock")
-        self.meter = QProgressBar()
-        self.meter.setRange(0, 100)
-        self.meter.setTextVisible(False)
-        self.meter.setMaximumHeight(8)
+        self.meter = Bar(100)
         row.addWidget(self.rec)
         row.addWidget(self.clock)
         row.addWidget(self.meter, 1)
@@ -199,6 +213,20 @@ class Window(QWidget):
         self.models_dialog.reload()
         self.models_dialog.show()
         self.models_dialog.raise_()
+        self.hide_download()
+
+    def show_download(self, text, fraction):
+        going = bool(self.models_dialog.download)
+        self.loading_text.setText(text)
+        self.loading_bar.setValue(int(fraction * 1000))
+        self.loading_bar.setVisible(fraction >= 0)
+        self.loading.setVisible(going or not self.models_dialog.isVisible())  # the Models window tells how it ended
+        if not going and fraction >= 0:  # an error stays until the Models window is opened
+            QTimer.singleShot(10_000, self.hide_download)
+
+    def hide_download(self):
+        if not self.models_dialog.download:
+            self.loading.hide()
 
     def ask_model(self):
         self.show_models()

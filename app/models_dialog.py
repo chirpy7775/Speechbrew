@@ -5,11 +5,12 @@ from PySide6.QtWidgets import (
 
 import models
 import paths
-from widgets import open_path
+from widgets import Bar, open_path
 
 
 class ModelsDialog(QDialog):
     changed = Signal()
+    moved = Signal(str, float)  # the download: what to show and how much is done, from 0 to 1. Less than 0 - it failed
 
     def __init__(self, parent, busy):
         """busy() - whether work is in progress: models cannot be deleted meanwhile."""
@@ -32,6 +33,9 @@ class ModelsDialog(QDialog):
         self.table.header().setStretchLastSection(False)
         self.table.itemSelectionChanged.connect(self.refresh_buttons)
         box.addWidget(self.table)
+        self.bar = Bar(1000)
+        self.bar.hide()
+        box.addWidget(self.bar)
         self.message = QLabel()
         self.message.setWordWrap(True)
         box.addWidget(self.message)
@@ -98,16 +102,23 @@ class ModelsDialog(QDialog):
             return self.download.cancel()
         model = models.BY_FILE[self.current()]
         self.download = models.Download(model, self)
-        self.download.progress.connect(lambda p: self.message.setText(f"Downloading {model.title}: {p}%"))
+        self.download.progress.connect(self.show_progress)
         self.download.done.connect(self.downloaded)
-        self.message.setText(f"Downloading {model.title}")
+        self.show_progress(f"Downloading {model.title}", 0)
         self.download.start()
         self.refresh_buttons()
 
+    def show_progress(self, text, fraction):
+        self.message.setText(text)
+        self.bar.setValue(int(fraction * 1000))
+        self.bar.setVisible(bool(self.download))
+        self.moved.emit(text, fraction)
+
     def downloaded(self, error):
-        self.message.setText(error or f"{self.download.model.title} downloaded")
+        title = self.download.model.title
         self.download.wait()
         self.download = None
+        self.show_progress(error or f"{title} downloaded", -1 if error else 1)
         self.reload()
         self.changed.emit()
 

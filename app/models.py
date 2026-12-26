@@ -2,12 +2,14 @@
 import hashlib
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
 from PySide6.QtCore import QThread, Signal
 
+import export
 import paths
 from paths import MODELS
 
@@ -75,13 +77,14 @@ def human(size):
 
 
 class Download(QThread):
-    progress = Signal(int)
+    progress = Signal(str, float)  # what to show and how much is done, from 0 to 1
     done = Signal(str)  # empty string = success, otherwise the error text
 
     def __init__(self, model, parent=None):
         super().__init__(parent)
         self.model = model
         self._stop = threading.Event()
+        self._marks = []  # [(when, bytes downloaded)] for the last 15 s
 
     def cancel(self):
         self._stop.set()
@@ -92,6 +95,7 @@ class Download(QThread):
             self._fetch(part)
             if self._stop.is_set():
                 return self.done.emit("Download stopped. You can resume it later.")
+            self.progress.emit(f"Checking {self.model.title}", 1)
             digest = hashlib.sha256()
             with open(part, "rb") as f:
                 while block := f.read(1 << 20):
@@ -118,13 +122,28 @@ class Download(QThread):
         request = urllib.request.Request(self.model.url + self.model.file, headers={"User-Agent": "speechbrew"})
         if have:
             request.add_header("Range", f"bytes={have}-")
+        self._tell(have)
         with urllib.request.urlopen(request, timeout=10) as r:
             if have and r.status != 206:
                 have = 0
+            self._marks = []  # the time spent on connecting does not count
+            self._tell(have)
             with open(part, "ab" if have else "wb") as f:
                 while not self._stop.is_set() and (block := r.read(1 << 18)):
                     f.write(block)
                     have += len(block)
-                    self.progress.emit(int(have * 100 / self.model.size))
+                    self._tell(have)
         if not self._stop.is_set() and have != self.model.size:
             raise OSError("the connection dropped, click Download again to resume")
+
+    def _tell(self, have):
+        """Twice a second. The time left comes from the speed of the last 15 s, because the network is not steady."""
+        now, size = time.monotonic(), self.model.size
+        if self._marks and now - self._marks[-1][0] < .5:
+            return
+        self._marks = ([m for m in self._marks if now - m[0] < 15] or self._marks[-1:]) + [(now, have)]
+        spent, got = now - self._marks[0][0], have - self._marks[0][1]
+        left = ""
+        if spent > 2 and got:  # before that it is a guess
+            left = f", about {export.clock(spent * (size - have) / got)} left"
+        self.progress.emit(f"Downloading {self.model.title}: {human(have)} of {human(size)}{left}", have / size)
