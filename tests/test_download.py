@@ -1,15 +1,14 @@
-"""First launch without models: a real download of the smallest one and transcription, then Nemotron. Needs the internet
-and a built program (the Speechbrew folder next to the sources, or its path in SPEECHBREW_BUILD)."""
+"""First launch without models: a real download of the smallest one and transcription. Needs the internet and a built
+program (the Speechbrew folder next to the sources, or its path in SPEECHBREW_BUILD)."""
+import http.client
 import os
 import shutil
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
-import common
 from common import HOME, SOURCE, paths, until
-from PySide6.QtWidgets import QMessageBox
 
-import live_job
 import models
 import window
 
@@ -40,21 +39,20 @@ class FirstStart(unittest.TestCase):
         text = lesson / "speech_ru.txt"
         self.assertTrue(until(lambda: text.exists() and not w.job, 120))
         self.assertGreater(len(text.read_text("utf-8-sig")), 100)
-
-        # fast live text: the checkbox downloads the model for it by itself
-        QMessageBox.question = lambda *_: QMessageBox.Yes
-        w.settings.fast.setChecked(True)
-        self.assertTrue(dialog.download)
-        self.assertTrue(until(lambda: not dialog.download, 600))
-        self.assertTrue(models.fast_installed() and w.cfg["fast_live"], dialog.message.text())
-        job = live_job.LiveJob(HOME / "live.wav", {**w.cfg, "device": "cpu"}, [])
-        shown, (segments, error) = common.dictate(job, SOURCE / "tests" / "speech_ru.mp3")
-        self.assertEqual((error, job.fast.failed), ("", False))
-        grey = [s[2] for s in shown if s and s not in segments]
-        print(len(grey), grey[-1])
-        self.assertGreater(len(grey), 5)
-        self.assertIsNone(shown[-1])
         w.close()
+
+
+class Links(unittest.TestCase):
+    def test_all_models_are_in_place(self):
+        """Big models are not downloaded for a test: the server tells the size and the checksum by itself."""
+        for m in [*models.CATALOG, models.FAST]:
+            with self.subTest(m.title):
+                link = urlsplit(m.url + m.file)
+                server = http.client.HTTPSConnection(link.netloc, timeout=30)
+                self.addCleanup(server.close)
+                server.request("HEAD", link.path)
+                head = server.getresponse().headers
+                self.assertEqual((head["X-Linked-Size"], head["X-Linked-Etag"]), (str(m.size), f'"{m.sha256}"'))
 
 
 if __name__ == "__main__":

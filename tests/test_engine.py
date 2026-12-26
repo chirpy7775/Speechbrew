@@ -19,6 +19,7 @@ import engine
 import export
 import file_job
 import live_job
+import models
 import warm_up
 
 BUILD = Path(os.environ.get("SPEECHBREW_BUILD") or SOURCE.parent / "Speechbrew")
@@ -31,8 +32,8 @@ class Engine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         shutil.copytree(BUILD / "engine", paths.ENGINE, dirs_exist_ok=True)
-        for m in (MODEL, paths.VAD_MODEL.name):
-            if not (paths.MODELS / m).exists():
+        for m in (MODEL, paths.VAD_MODEL.name, models.FAST.file):
+            if (BUILD / "models" / m).exists() and not (paths.MODELS / m).exists():
                 try:
                     os.link(BUILD / "models" / m, paths.MODELS / m)
                 except OSError:
@@ -117,6 +118,17 @@ class Engine(unittest.TestCase):
         self.assertLessEqual(max(len(s[2]) for s in segments), engine.CUE + 5)
         if self.gpus:  # on the build machine's CPU the drafts may not keep up
             self.assertNotIn(shown[0], segments)
+        self.assertIsNone(shown[-1])
+
+    @unittest.skipUnless((BUILD / "models" / models.FAST.file).exists(), "Nemotron is not downloaded")
+    def test_live_with_nemotron(self):
+        job = live_job.LiveJob(HOME / "fast.wav", {**self.cfg, "fast_live": True}, self.gpus)
+        shown, (segments, error) = common.dictate(job, SPEECH)
+        self.assertEqual((error, job.fast.failed), ("", False))
+        self.check(segments)
+        grey = [s[2] for s in shown if s and s not in segments]
+        print(len(grey), grey[-1])
+        self.assertGreater(len(grey), 5)
         self.assertIsNone(shown[-1])
 
     def test_api_alongside_a_file(self):
