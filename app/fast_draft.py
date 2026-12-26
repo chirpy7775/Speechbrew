@@ -1,5 +1,5 @@
-"""Быстрый серый текст. Nemotron слушает запись подряд и дописывает слова примерно через полсекунды,
-но ошибается чаще Whisper. Поэтому чистовой текст всё равно делает Whisper, см. live_job."""
+"""Fast grey text. Nemotron listens to the recording continuously and adds words about half a second later,
+but makes more mistakes than Whisper. So the final text still comes from Whisper, see live_job."""
 import json
 import logging
 import socket
@@ -19,9 +19,9 @@ log = logging.getLogger("engine")
 LANGUAGES = {"ru": "ru-RU", "auto": "auto", "en": "en-US", "uk": "uk-UA", "de": "de-DE", "fr": "fr-FR", "es": "es-ES",
              "it": "it-IT", "pt": "pt-PT", "pl": "pl-PL", "tr": "tr-TR", "zh": "zh-CN", "ja": "ja-JP", "ko": "ko-KR"}
 PIECE = RATE // 5
-DELAY = 0.35    # с, слово приходит с таким опозданием, по нему и решаем, до разреза оно сказано или после
-PATIENCE = 10   # с, сколько ждать запуска. Потом до самого запуска черновики пишет Whisper
-BEHIND = 5      # с, если настолько отстал от чистового текста, пропускает уже распознанное
+DELAY = 0.35    # s, words arrive this late, which tells whether a word was said before the cut or after it
+PATIENCE = 10   # s, how long to wait for the start. After that Whisper writes the drafts until it does start
+BEHIND = 5      # s, when this far behind the final text, it skips what is already transcribed
 EVENT = "conversation.item.input_audio_transcription."
 
 
@@ -30,13 +30,13 @@ def ready(cfg):
 
 
 class Socket:
-    """Ровно столько от WebSocket, сколько нужно для разговора со своим же сервером."""
+    """Just as much of WebSocket as is needed to talk to our own server."""
 
     def __init__(self, port):
         self.s = socket.create_connection(("127.0.0.1", port), timeout=10)
         self.s.settimeout(None)
         self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)  # чтобы звук не копился впрок
+        self.s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)  # so that audio does not pile up in advance
         self.f = self.s.makefile("rb")
         self.s.sendall(f"GET /v1/audio/transcriptions/realtime HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
                        "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
@@ -48,8 +48,8 @@ class Socket:
 
     def send(self, data, kind=2):
         n = len(data)
-        size = bytes([0x80 | n]) if n < 126 else b"\xfe" + struct.pack(">H", n)  # длиннее 64 КБ не бывает
-        self.s.sendall(bytes([0x80 | kind]) + size + bytes(4) + data)  # маска из нулей ничего не меняет
+        size = bytes([0x80 | n]) if n < 126 else b"\xfe" + struct.pack(">H", n)  # never longer than 64 KB
+        self.s.sendall(bytes([0x80 | kind]) + size + bytes(4) + data)  # a mask of zeros changes nothing
 
     def tell(self, **event):
         self.send(json.dumps(event).encode(), 1)
@@ -76,18 +76,18 @@ class Socket:
 
 
 class FastDraft(threading.Thread):
-    """Читает тот же растущий WAV, что и Whisper, но сам по себе. Если не вышло, ставит failed."""
+    """Reads the same growing WAV as Whisper, but on its own. Sets failed if it did not work out."""
 
     def __init__(self, wav, language, show, lock):
-        """show(черновик): (начало, конец, текст) или None. Вызывается под lock."""
+        """show(draft): (start, end, text) or None. Called under lock."""
         super().__init__(daemon=True)
         self.wav, self.language, self.show, self.lock = wav, language, show, lock
         self.failed = self.connected = False
         self.started = time.monotonic()
-        self.since = 0.0      # с, досюда текст уже чистовой
-        self.pieces = []      # [(когда услышано, буквы)], слово может прийти по частям
-        self.phrase = ""      # что пришло с начала фразы
-        self.base = 0.0       # с, с какого места записи идёт счёт времени у движка
+        self.since = 0.0      # s, the text is final up to here
+        self.pieces = []      # [(when heard, letters)], a word may come in parts
+        self.phrase = ""      # what has come since the start of the phrase
+        self.base = 0.0       # s, the place in the recording where the engine's clock starts
         self._bases = []
         self._stopped = threading.Event()
         self._proc = self._socket = None
@@ -96,7 +96,7 @@ class FastDraft(threading.Thread):
         return not self.failed and (self.connected or time.monotonic() - self.started < PATIENCE)
 
     def cut(self, sec):
-        """Досюда готов чистовой текст. Возвращает то, что сказано после."""
+        """The final text is ready up to here. Returns what was said after it."""
         self.since = sec
         self.pieces = [p for p in self.pieces if p[0] > sec + DELAY]
         return self.text()
@@ -104,12 +104,12 @@ class FastDraft(threading.Thread):
     def text(self):
         said = "".join(piece for _, piece in self.pieces)
         if not said.startswith(" "):
-            said = said.partition(" ")[2]  # хвост слова, начало которого уже в чистовом тексте
+            said = said.partition(" ")[2]  # the tail of a word whose beginning is already in the final text
         said = " ".join(said.split())
         return (self.since, max(self.since, self.pieces[-1][0]), said) if said else None
 
     def stop(self):
-        with self.lock:  # после этого серого текста больше не будет
+        with self.lock:  # no more grey text after this
             self._stopped.set()
         kill(self._proc)
 
@@ -144,11 +144,11 @@ class FastDraft(threading.Thread):
         self._proc = p = spawn(
             [paths.NEMO, "serve", "--host", "127.0.0.1", "--port", port, "--no-ui",
              "--asr-model", paths.rel(paths.MODELS / models.FAST.file), "--device", "cpu",
-             "--asr.backend.threads", min(4, auto_threads()),   # с большим числом быстрее не становится
-             "--asr.streaming.rnnt_right_context", "6",         # отвечает каждые 0,56 с
-             "--asr.endpointing.enable=true",                    # само делит речь на фразы
-             "--asr.batching.state_arena_slots", "1",           # запись одна, лишняя память не нужна
-             "--max-upload-mb", "16384"],                       # иначе замолчит через 4,6 часа записи
+             "--asr.backend.threads", min(4, auto_threads()),   # more does not make it faster
+             "--asr.streaming.rnnt_right_context", "6",         # answers every 0.56 s
+             "--asr.endpointing.enable=true",                    # splits speech into phrases itself
+             "--asr.batching.state_arena_slots", "1",           # there is only one recording, extra memory is not needed
+             "--max-upload-mb", "16384"],                       # otherwise it goes silent after 4.6 hours of recording
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         lines = []
 
@@ -172,7 +172,7 @@ class FastDraft(threading.Thread):
         raise OSError("stopped")
 
     def _feed(self):
-        """Отдаёт движку новый звук. Если тот не успевает, send сам подождёт."""
+        """Feeds new audio to the engine. If the engine cannot keep up, send itself waits."""
         try:
             with open(self.wav, "rb") as f:
                 pos = 0
@@ -188,11 +188,11 @@ class FastDraft(threading.Thread):
                         self._stopped.wait(0.05)
                         continue
                     pos += len(pcm) // 2
-                    self._socket.send(pcm[:len(pcm) // 2 * 2])  # тихую речь усиливать незачем, проверено
+                    self._socket.send(pcm[:len(pcm) // 2 * 2])  # no need to amplify quiet speech, tested
         except OSError:
-            pass  # движок остановился
+            pass  # the engine has stopped
         finally:
-            self._socket.close()  # об ошибке скажет run
+            self._socket.close()  # run will report the error
 
     def _hear(self, event):
         kind = event["type"]
@@ -202,7 +202,7 @@ class FastDraft(threading.Thread):
             raise OSError(event["error"].get("message", "unknown error"))
         elif kind == EVENT + "delta":
             self._add(event["delta"], event["audio_processed"])
-        elif kind == EVENT + "completed":  # фраза закончилась, могли добавиться последние слова
+        elif kind == EVENT + "completed":  # the phrase has ended, the last words may have been added
             whole = event["transcript"]
             if whole.startswith(self.phrase):
                 self._add(whole[len(self.phrase):], event["audio_processed"])

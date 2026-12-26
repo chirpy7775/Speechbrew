@@ -1,5 +1,5 @@
 #include <winver.h>
-#include "version.h"   /* создаёт build_windows.ps1 из app/paths.py */
+#include "version.h"   /* created by build_windows.ps1 from app/paths.py */
 
 1 ICON "icon.ico"
 

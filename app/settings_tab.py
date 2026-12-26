@@ -1,4 +1,4 @@
-"""Вкладка Settings. Каждое изменение сразу попадает в настройки, остальная программа читает их оттуда."""
+"""The Settings tab. Every change goes straight to the settings, the rest of the program reads them from there."""
 import threading
 
 from PySide6.QtCore import Qt, Signal
@@ -15,9 +15,9 @@ from widgets import Choice, open_path
 
 class SettingsTab(QScrollArea):
     models_asked = Signal()
-    fast_asked = Signal()                     # включили Nemotron, а он ещё не скачан
-    engine_changed = Signal()                 # выбрали другую модель или видеокарту
-    sound_changed = Signal()                  # другой источник записи или список устройств
+    fast_asked = Signal()                     # Nemotron was turned on but is not downloaded yet
+    engine_changed = Signal()                 # another model or GPU was chosen
+    sound_changed = Signal()                  # another recording source or device list
     _devices_found = Signal(object, object, str)
 
     def __init__(self, cfg):
@@ -44,7 +44,7 @@ class SettingsTab(QScrollArea):
         self._devices_found.connect(self._show_sound)
         self._refresh_sound()
 
-    # ---------- построение ----------
+    # ---------- layout ----------
 
     def _build_recognition(self):
         form = self._section("Recognition")
@@ -110,7 +110,7 @@ class SettingsTab(QScrollArea):
 
     def _field(self, form, title, field):
         label = QLabel(title)
-        label.setMinimumWidth(110)       # поля в обоих разделах начинаются на одной линии
+        label.setMinimumWidth(110)       # fields in both sections start on the same line
         form.addRow(label, field)
 
     def _choice(self, key, rows=()):
@@ -127,10 +127,10 @@ class SettingsTab(QScrollArea):
         self.box.addWidget(check)
         return check
 
-    # ---------- модели и видеокарты ----------
+    # ---------- models and GPUs ----------
 
     def refresh_models(self):
-        """Модель могли скачать, удалить или положить в папку руками."""
+        """A model may have been downloaded, deleted or put in the folder by hand."""
         have = models.installed()
         if have == self.known_models:
             return
@@ -143,7 +143,7 @@ class SettingsTab(QScrollArea):
         self.model.fill([(title, file) for file, title in have] or [("No models", "")], current)
 
     def check_fast(self):
-        """Модель для быстрого текста не скачали или удалили: галка не должна врать."""
+        """The fast text model was not downloaded or was deleted: the checkbox must not lie."""
         if self.cfg["fast_live"] and not models.fast_installed():
             self.fast.setChecked(False)
 
@@ -156,7 +156,7 @@ class SettingsTab(QScrollArea):
         self.device.fill([(auto, "auto"), ("CPU", "cpu")] + [(g["name"], f"gpu:{g['index']}") for g in self.gpus],
                          self.cfg["device"])
 
-    # ---------- звук ----------
+    # ---------- sound ----------
 
     def _refresh_sound(self):
         def work():
@@ -183,7 +183,7 @@ class SettingsTab(QScrollArea):
         self.sound_changed.emit()
 
     def lock(self, recording):
-        """Пока идёт запись, менять её источник нельзя."""
+        """The source cannot be changed while recording."""
         self.recording = recording
         self._refresh()
 
@@ -192,6 +192,6 @@ class SettingsTab(QScrollArea):
         for widget in (self.source, self.rescan, self.live):
             widget.setEnabled(free)
         self.fast.setEnabled(free and self.cfg["live"])
-        self.redo.setEnabled(free and self.cfg["live"])  # без живого текста запись и так распознаётся целиком
+        self.redo.setEnabled(free and self.cfg["live"])  # without live text the recording is transcribed as a whole anyway
         self.mic.setEnabled(free and source != "desktop")
         self.speaker.setEnabled(free and source != "mic")

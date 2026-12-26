@@ -1,5 +1,5 @@
-"""Снимает окно программы для README. Нужен Windows и собранная программа:
-    ..\\Speechbrew\\runtime\\python\\python.exe -X utf8 -B -s tools\\screenshots.py <куда положить>"""
+"""Takes pictures of the program's window for the README. Needs Windows and a built program:
+    ..\\Speechbrew\\runtime\\python\\python.exe -X utf8 -B -s tools\\screenshots.py <where to put them>"""
 import os
 import sys
 from pathlib import Path

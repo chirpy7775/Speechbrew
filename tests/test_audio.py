@@ -39,7 +39,7 @@ class Recording(unittest.TestCase):
         self.assertAlmostEqual(float(x[-1600:].mean()), .3, 1)
 
     def test_starved_thread_does_not_tear_speech(self):
-        """Процессор занят, и поток записи просыпается с опозданием до секунды."""
+        """The CPU is busy, and the recording thread wakes up to a second late."""
         real, late = time.sleep, iter([.3, .05, 1.0, .2, .6] * 50)
 
         def sleep(t):
@@ -56,7 +56,7 @@ class Recording(unittest.TestCase):
         self.assertLess(abs(int(steps[steps > -100].sum()) - len(x)), 200)
 
     def test_stuttering_device_does_not_tear_speech(self):
-        """Удалённый рабочий стол: устройство замирает на полсекунды и продолжает с того же места."""
+        """Remote desktop: the device freezes for half a second and continues from the same place."""
         class Stuttering(WindowsDevice):
             def played(self):
                 whole, part = divmod(super().played(), 1)
@@ -65,7 +65,7 @@ class Recording(unittest.TestCase):
         self.assertGreater(len(x) / audio.RATE, 1.4)
         steps = np.diff(np.round(x * 32767).astype(int))
         self.assertEqual(set(steps.tolist()) - {1, 0, 2, -19999}, set())
-        # микрофон при этом пишется без дыр, даже когда звук компьютера отстал намного
+        # the microphone is recorded without gaps even when computer sound is far behind
         x, _, _, _ = record(lambda k, w: Device(k, .1) if k == "mic" else Stuttering(k), 7)
         self.assertGreater(len(x) / audio.RATE, 3.5)
         self.assertEqual(int((x < .09).sum()), 0)
@@ -76,7 +76,7 @@ class Recording(unittest.TestCase):
                 return not 1.5 * audio.RATE <= i < 4 * audio.RATE
         x, _, _, _ = record(lambda k, w: Paused(k), 5.5, "desktop")
         quiet = np.flatnonzero(x == 0)
-        # поток мог проснуться позже конца паузы, тогда она чуть короче; речь при этом цела
+        # the thread may have woken up after the pause ended, then it is a bit shorter; speech is still intact
         self.assertAlmostEqual(len(quiet) / audio.RATE, 2.5, delta=.15)
         self.assertEqual(quiet[-1] - quiet[0] + 1, len(quiet))
         self.assertAlmostEqual(quiet[0] / audio.RATE, 1.5, delta=.06)
@@ -120,7 +120,7 @@ class Recording(unittest.TestCase):
                 wav.write(np.ones(audio.RATE // 10, np.int16))
         finally:
             os.fsync = real
-        self.assertEqual(len(synced), 3)  # заголовок сразу и дважды по 10 с
+        self.assertEqual(len(synced), 3)  # the header right away and twice 10 s
         raw = path.read_bytes()
         self.assertEqual(struct.unpack("<I", raw[40:44])[0], 20 * audio.RATE * 2)
         with self.assertRaises(FileExistsError):

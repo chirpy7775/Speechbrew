@@ -1,5 +1,5 @@
-"""Убирает из переносимого Python то, что программе не нужно.
-Запуск: python trim.py <папка runtime/python>"""
+"""Removes what the program does not need from the portable Python.
+Usage: python trim.py <runtime/python folder>"""
 import shutil
 import sys
 from pathlib import Path
@@ -8,7 +8,7 @@ root = Path(sys.argv[1]).resolve()
 site = next(root.glob("**/site-packages"))
 qt = site / "PySide6"
 if not (qt / "__init__.py").exists():
-    sys.exit("PySide6 не найден, ничего не трогаю")
+    sys.exit("PySide6 not found, leaving everything as is")
 
 
 def drop(path):
@@ -29,7 +29,7 @@ for name in ("pip", "pip-*.dist-info"):
         drop(p)
 
 MODULES = {"QtCore", "QtGui", "QtWidgets"}
-if (qt / "Qt6Core.dll").exists():  # Windows: библиотеки лежат прямо в PySide6
+if (qt / "Qt6Core.dll").exists():  # Windows: the libraries are right inside PySide6
     keep = {f"Qt6{m}.dll" for m in ("Core", "Gui", "Widgets", "Svg", "Network")} | {f"{m}.pyd" for m in MODULES}
     keep |= {"plugins"}
     for p in list(qt.iterdir()):
@@ -39,4 +39,4 @@ if (qt / "Qt6Core.dll").exists():  # Windows: библиотеки лежат п
     for p in list(plugins.iterdir()):
         if p.name not in {"platforms", "imageformats", "iconengines", "styles"}:
             drop(p)
-print(f"{before:.0f} МБ -> {size():.0f} МБ")
+print(f"{before:.0f} MB -> {size():.0f} MB")

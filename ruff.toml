@@ -5,6 +5,6 @@ select = ["E", "F", "W", "B"]
 ignore = ["B905", "E731"]
 
 [lint.per-file-ignores]
-# сначала готовится путь к app, потом импорты; common нужен ради этой подготовки
+# the path to app is set up first, then come the imports; common is needed for that setup
 "tests/*" = ["E402", "F401", "B023"]
 "tools/screenshots.py" = ["E402"]

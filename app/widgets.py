@@ -1,4 +1,4 @@
-"""Мелочи для окон."""
+"""Small things for windows."""
 import subprocess
 from pathlib import Path
 
@@ -14,7 +14,7 @@ def open_path(path):
 
 
 def show_in_folder(path):
-    """Открывает папку и выделяет в ней файл."""
+    """Opens the folder and selects the file in it."""
     if paths.WINDOWS:
         subprocess.Popen(f'explorer.exe /select,"{Path(path)}"')
     else:
@@ -22,7 +22,7 @@ def show_in_folder(path):
 
 
 def keep_awake(on):
-    """Не даём Windows уснуть посреди лекции."""
+    """Keeps Windows from going to sleep in the middle of a lecture."""
     if paths.WINDOWS:
         import ctypes
         continuous, system_required = 0x80000000, 0x1
@@ -30,7 +30,7 @@ def keep_awake(on):
 
 
 class Choice(QComboBox):
-    """Выпадающий список, который не растягивает окно длинными названиями."""
+    """A drop-down list that does not stretch the window with long names."""
 
     def __init__(self):
         super().__init__()
@@ -39,7 +39,7 @@ class Choice(QComboBox):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def fill(self, rows, current):
-        """rows = [(название, значение)]. Замена списка не считается выбором пользователя."""
+        """rows = [(name, value)]. Replacing the list does not count as the user's choice."""
         self.blockSignals(True)
         self.clear()
         for title, value in rows:
@@ -49,7 +49,7 @@ class Choice(QComboBox):
 
 
 class Note(QLabel):
-    """Подпись, которая не занимает места, пока пуста."""
+    """A label that takes no space while it is empty."""
 
     def __init__(self, name=""):
         super().__init__()
@@ -63,7 +63,7 @@ class Note(QLabel):
 
 
 def set_danger(button, on):
-    """Красная кнопка: нажатие что-то остановит."""
+    """A red button: pressing it will stop something."""
     if bool(button.property("danger")) != on:
         button.setProperty("danger", on)
         button.style().unpolish(button)

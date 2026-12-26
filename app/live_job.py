@@ -1,5 +1,5 @@
-"""Текст во время записи. Пока фраза звучит, whisper-server снова и снова распознаёт её с начала, это черновик.
-Когда она закончилась, распознаёт начисто, и к ней больше не возвращаемся."""
+"""Text during recording. While a phrase is being said, whisper-server transcribes it from its start again and again:
+this is the draft. When the phrase ends, it is transcribed properly and never revisited."""
 import difflib
 import io
 import json
@@ -26,14 +26,14 @@ from wav import HEADER, RATE, gain_for
 log = logging.getLogger("engine")
 
 FRAME = RATE * 30 // 1000
-STEP, MAX_CUT = 10 * RATE, 28 * RATE  # без черновиков: как часто обновлять текст; сколько звука брать за раз
-PHRASE, LONG = 3 * RATE, 12 * RATE    # короче не заканчиваем, а длиннее режем и без паузы
-PAUSE = 0.6     # с, после такой паузы фраза закончена
-SLOW = 5        # с, если черновик готовится дольше, компьютер не успевает и толку от него нет
+STEP, MAX_CUT = 10 * RATE, 28 * RATE  # without drafts: how often to update the text; how much audio to take at once
+PHRASE, LONG = 3 * RATE, 12 * RATE    # shorter phrases are not ended, longer ones are cut even without a pause
+PAUSE = 0.6     # s, after such a pause the phrase is over
+SLOW = 5        # s, if a draft takes longer, the computer cannot keep up and drafts are useless
 
 
 def loudness(pcm):
-    """Громкость по кадрам и какие из них тише фона и заметно тише речи."""
+    """Loudness by frame, and which frames are quieter than the background and noticeably quieter than speech."""
     n = len(pcm) // FRAME
     rms = np.sqrt((pcm[:n * FRAME].reshape(n, FRAME).astype(np.float32) ** 2).mean(axis=1))
     floor, loud = np.percentile(rms, (10, 90))
@@ -41,28 +41,28 @@ def loudness(pcm):
 
 
 def phrase_end(pcm):
-    """Где кончилась последняя договорённая фраза: середина паузы после неё. 0, если такой нет."""
+    """Where the last finished phrase ended: the middle of the pause after it. 0 if there is none."""
     if len(pcm) < FRAME:
         return 0
     need = round(PAUSE * RATE / FRAME)
     run = best = 0
     for i, q in enumerate(loudness(pcm)[1]):
         run = run + 1 if q else 0
-        if run >= need and run <= i:  # тишина с самого начала фразой не считается
+        if run >= need and run <= i:  # silence at the very beginning does not count as a phrase
             best = i + 1 - run // 2
     return best * FRAME
 
 
 def window(pcm, least):
-    """Сколько звука слушать Whisper. Обычно он всегда считает 30 с, но фразе хватит её длины с запасом, это быстрее
-    в 1,5-3 раза. Слишком короткое окно нельзя: он начинает повторять одно и то же. 50 делений на секунду."""
+    """How much audio Whisper should listen to. By default it always computes 30 s, but a phrase only needs its own length
+    plus a margin, which is 1.5-3 times faster. Too short a window makes it repeat itself. 50 units per second."""
     return min(1500, max(least, -(-(len(pcm) + 2 * RATE) * 50 // RATE // 64) * 64))
 
 
 def without_loops(text):
-    """На коротком окне Whisper иногда повторяет одно и то же подряд. Оставляем один раз."""
+    """On a short window Whisper sometimes repeats the same thing in a row. Keep it once."""
     text = re.sub(r"(?<!\S)(\S+(?: \S+){2,}?)(?: \1)+(?!\S)", r"\1", text)
-    return re.sub(r"(?<!\S)(\S+(?: \S+)?)(?: \1){2,}(?!\S)", r"\1", text)  # слово-два подряд повторяют и люди
+    return re.sub(r"(?<!\S)(\S+(?: \S+)?)(?: \1){2,}(?!\S)", r"\1", text)  # people repeat a word or two in a row as well
 
 
 def spoken(text):
@@ -70,12 +70,12 @@ def spoken(text):
 
 
 def invented(text):
-    """Фразы, которые Whisper выдумывает в паузах."""
+    """Phrases that Whisper makes up in pauses."""
     return is_credits(text) or spoken(text) == "продолжение следует"
 
 
 def unsaid(draft, clean):
-    """Конец черновика, которого ещё нет в чистовом тексте."""
+    """The end of the draft that is not in the final text yet."""
     words = draft.split()
     match = difflib.SequenceMatcher(None, [spoken(w) for w in words], spoken(clean).split(), autojunk=False)
     last = [b for b in match.get_matching_blocks() if b.size]
@@ -83,8 +83,8 @@ def unsaid(draft, clean):
 
 
 def find_cut(pcm, final):
-    """Где отрезать кусок, чтобы не разорвать слово: в последней паузе второй половины,
-    а если говорят без пауз, то в самом тихом её месте."""
+    """Where to cut a piece without breaking a word: at the last pause of its second half,
+    or, if there are no pauses, at the quietest place there."""
     if final and len(pcm) < MAX_CUT:
         return len(pcm)
     rms, quiet = loudness(pcm)
@@ -93,16 +93,16 @@ def find_cut(pcm, final):
     best = 0
     for i, q in enumerate(quiet):
         run = run + 1 if q else 0
-        if run >= 10 and i - run // 2 >= half:  # пауза от 0,3 с
+        if run >= 10 and i - run // 2 >= half:  # a pause of 0.3 s or more
             best = i - run // 2
     smooth = np.convolve(rms[half:], np.ones(5) / 5, "valid")
     return (best or half + int(smooth.argmin()) + 2) * FRAME
 
 
 class LiveJob(QThread):
-    """Читает растущий WAV с диска, поэтому отставание не копится в памяти."""
+    """Reads the growing WAV from disk, so falling behind does not pile up in memory."""
     segment = Signal(object)
-    draft = Signal(object)  # начало фразы, которую ещё говорят, вместо прошлого черновика. None - его нет
+    draft = Signal(object)  # start of the phrase still being said, replaces the previous draft. None - there is none
     status = Signal(str)
     lag = Signal(float)
     done = Signal(object, str)
@@ -114,16 +114,16 @@ class LiveJob(QThread):
         self._cancelled = threading.Event()
         self._proc = None
         self.segments = []
-        self.fast = None  # отдельный движок для черновиков, если он включён
-        self.answered = False  # первый ответ движка бывает долгим, его время пишем в журнал
-        self.lock = threading.RLock()  # чтобы его черновик не обогнал чистовой текст той же фразы
-        self.drafting = paths.VAD_MODEL.exists()  # без поиска речи черновик выдумывает фразы на тишине
-        self.cost = 2.0  # с, сколько занимает чистовое распознавание фразы
-        self.rest = 1.5  # следующий черновик не раньше, чем через столько времён прошлого
-        self.tries = 2   # после стольких медленных черновиков подряд обходимся без них
+        self.fast = None  # a separate engine for drafts, if it is turned on
+        self.answered = False  # the engine's first answer can be slow, its time goes to the log
+        self.lock = threading.RLock()  # so that its draft does not overtake the final text of the same phrase
+        self.drafting = paths.VAD_MODEL.exists()  # without speech detection the draft makes up phrases on silence
+        self.cost = 2.0  # s, how long the final transcription of a phrase takes
+        self.rest = 1.5  # the next draft comes no sooner than this many times the previous one's duration
+        self.tries = 2   # after this many slow drafts in a row we do without them
 
     def finish(self):
-        """Запись окончена: дораспознать остаток и завершиться."""
+        """The recording is over: transcribe the rest and finish."""
         self._finish.set()
 
     def cancel(self):
@@ -149,7 +149,7 @@ class LiveJob(QThread):
             self._stop_fast()
             self.done.emit(None, "")
         except Exception as e:
-            self._stop_fast()  # его черновик не должен прийти после done
+            self._stop_fast()  # its draft must not come after done
             if self._cancelled.is_set():
                 self.done.emit(None, "")
             else:
@@ -163,7 +163,7 @@ class LiveJob(QThread):
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         lines = []
-        # процессору нужнее отдых, на нём и всё остальное. А видеокарта первый раз разогревается
+        # the CPU needs more rest, everything else runs on it too. And a GPU warms up the first time
         self.rest, self.tries = (3, 1) if gpu is None else (1.5, 2)
         if self._cancelled.is_set():
             raise Cancelled
@@ -201,10 +201,10 @@ class LiveJob(QThread):
 
     def _loop(self, url, segments):
         pos = due = slow = 0
-        draft = None  # то, что сейчас показано серым
+        draft = None  # what is shown in grey now
         with open(self.wav, "rb") as f:
             while not self._cancelled.is_set():
-                final = self._finish.is_set()  # проверяем до чтения, чтобы не потерять хвост
+                final = self._finish.is_set()  # check before reading so as not to lose the tail
                 total = (f.seek(0, os.SEEK_END) - HEADER) // 2
                 self.lag.emit(max(0, total - pos) / RATE)
                 pcm = self._read(f, pos)
@@ -218,7 +218,7 @@ class LiveJob(QThread):
                     found = list(self._clean(url, pcm[:cut], pos / RATE))
                     self.cost = time.monotonic() - began
                     pos += cut
-                    if draft and not final:  # могли быть слова и после разреза, оставляем их до нового черновика
+                    if draft and not final:  # some words may have come after the cut, keep them until a new draft
                         text = unsaid(draft[2], " ".join(text for _, _, text in found))
                         draft = (pos / RATE, draft[1], text) if text and draft[1] > pos / RATE else None
                     with self.lock:
@@ -257,18 +257,18 @@ class LiveJob(QThread):
         return np.frombuffer(raw[:len(raw) // 2 * 2], np.int16)
 
     def _cut(self, pcm, final):
-        """Сколько звука пора распознать начисто. 0 - фразу ещё говорят."""
+        """How much audio is ready for the final transcription. 0 - the phrase is still being said."""
         if final or len(pcm) >= MAX_CUT:
             return find_cut(pcm, final)
         if not self.drafting and not self._fast():
             return find_cut(pcm, False) if len(pcm) >= STEP else 0
-        least = max(PHRASE, int(1.5 * self.cost * RATE))  # чаще компьютер не успеет
+        least = max(PHRASE, int(1.5 * self.cost * RATE))  # the computer cannot do it more often
         if len(pcm) < least:
             return 0
         return phrase_end(pcm) or (find_cut(pcm, False) if len(pcm) >= max(LONG, least) else 0)
 
     def _sketch(self, url, pcm, offset):
-        """Черновик: быстро и без времени слов."""
+        """A draft: fast and without word times."""
         answer = self._ask(url, pcm, audio_ctx=window(pcm, 512), vad="true", no_timestamps="true",
                            token_timestamps="false", beam_size=1, best_of=1, temperature_inc=0)
         text = without_loops(" ".join(answer.get("text", "").split()))
@@ -281,17 +281,17 @@ class LiveJob(QThread):
         for s in answer.get("segments", []):
             text, start, end = s["text"].strip(), min(s["start"], length), min(s["end"], length)
             if end - start < 0.2 and spoken(text) in said:
-                continue  # повтор уже сказанного, для которого в звуке нет места
+                continue  # a repeat of what was already said, with no room for it in the audio
             said += spoken(text) + " "
             if text and not invented(text):
                 yield (offset + start, offset + end, text)
 
     def _ask(self, url, pcm, **fields):
         peak = int(np.abs(pcm.astype(np.int32)).max(initial=0))
-        if peak <= 60:  # полная тишина
+        if peak <= 60:  # complete silence
             return {}
         pcm = (pcm * gain_for(peak)).astype(np.int16)
-        # Whisper плохо работает с обрывками короче секунды
+        # Whisper handles fragments shorter than a second badly
         if len(pcm) < RATE * 5 // 4:
             pcm = np.pad(pcm, (0, RATE * 5 // 4 - len(pcm)))
         buf = io.BytesIO()

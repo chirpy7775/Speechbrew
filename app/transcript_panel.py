@@ -1,4 +1,4 @@
-"""Правая половина окна: текст выбранной строки."""
+"""The right half of the window: the text of the selected row."""
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QGuiApplication, QPalette, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
@@ -12,10 +12,10 @@ class TranscriptPanel(QWidget):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
-        self.segments = []   # то, что показано
-        self.paragraph = 0   # знаков в последнем абзаце
-        self.draft = None    # серый хвост: фраза, которую ещё говорят
-        self.shown_draft = 0  # сколько знаков он занимает в конце текста
+        self.segments = []   # what is shown
+        self.paragraph = 0   # characters in the last paragraph
+        self.draft = None    # the grey tail: the phrase still being said
+        self.shown_draft = 0  # how many characters it takes at the end of the text
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 0, 0, 0)
         top = QHBoxLayout()
@@ -48,7 +48,7 @@ class TranscriptPanel(QWidget):
         box.addLayout(row)
 
     def show_segments(self, segments, title):
-        """Список не копируется: append дописывает в него же. Уже показанное заново не рисуется."""
+        """The list is not copied: append adds to the same one. What is already shown is not redrawn."""
         if self.segments is not segments or self.title.text() != title:
             self.segments, self.draft = segments, None
             self.title.setText(title)
@@ -58,7 +58,7 @@ class TranscriptPanel(QWidget):
         self.show_segments([], "Transcript")
 
     def append(self, seg):
-        """Дописывает в конец. Черновик этой фразы больше не нужен."""
+        """Adds to the end. The draft of this phrase is no longer needed."""
         prev = self.segments[-1] if self.segments else None
         self.segments.append(seg)
         if self.cfg["timecodes"]:
@@ -76,7 +76,7 @@ class TranscriptPanel(QWidget):
             self._write("")
 
     def _write(self, piece):
-        """Меняет только конец, не сбивая выделение и прокрутку: готовый текст, а за ним серым черновик."""
+        """Changes only the end, keeping the selection and scroll position: final text, then the draft in grey."""
         bar = self.text.verticalScrollBar()
         follow, place = bar.value() >= bar.maximum() - 4, bar.value()
         cursor = QTextCursor(self.text.document())
@@ -95,7 +95,7 @@ class TranscriptPanel(QWidget):
         bar.setValue(bar.maximum() if follow else place)
 
     def tidy(self):
-        """По ходу дела фразы с временем идут обрывками, в конце показываем их ровно."""
+        """While in progress, phrases with times come in scraps, at the end they are shown evenly."""
         if self.cfg["timecodes"]:
             bar = self.text.verticalScrollBar()
             at_end, place = bar.value() >= bar.maximum() - 4, bar.value()
@@ -108,7 +108,7 @@ class TranscriptPanel(QWidget):
         self.text.setPlainText(text)
         cursor = QTextCursor(self.text.document())
         cursor.select(QTextCursor.Document)
-        cursor.setCharFormat(QTextCharFormat())  # иначе весь текст перенял бы серый цвет хвоста
+        cursor.setCharFormat(QTextCharFormat())  # otherwise the whole text would take on the grey color of the tail
         self.paragraph = len(text) - text.rfind("\n") - 1
         self.shown_draft = 0
         self._write("")

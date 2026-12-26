@@ -1,4 +1,4 @@
-"""Поиск видеокарт. Запускается отдельным процессом: сбой драйвера не уронит программу."""
+"""Finds GPUs. Runs as a separate process: a driver crash will not bring the program down."""
 import ctypes
 import json
 import os
@@ -31,7 +31,7 @@ def _probe():
     gpus = []
     for i in range(m.ggml_backend_dev_count()):
         dev = m.ggml_backend_dev_get(i)
-        kind = b.ggml_backend_dev_type(dev)  # 1 = видеокарта, 2 = встроенная
+        kind = b.ggml_backend_dev_type(dev)  # 1 = discrete GPU, 2 = integrated
         if kind in (1, 2):
             name = b.ggml_backend_dev_description(dev).decode("utf-8", "replace")
             gpus.append({"index": len(gpus), "name": name, "discrete": kind == 1,
@@ -40,7 +40,7 @@ def _probe():
 
 
 def find_gpus():
-    """[{index, name, discrete}]; index совпадает с ключом --device движка."""
+    """[{index, name, discrete}]; index is the same as the engine's --device option."""
     try:
         out = subprocess.run([sys.executable, "-E", "-s", __file__], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60,

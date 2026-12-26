@@ -1,13 +1,13 @@
-﻿# Собирает переносимую папку Speechbrew для Windows x64.
-# Нужен только разработчику. Права администратора не нужны, в систему ничего не ставится.
-#   powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 [шаги]
-#   шаги: python llvm conda source models engine ffmpeg nemo app   (без аргументов: все по очереди)
-#   release: отдельный шаг, упаковывает готовую папку в архив без личных данных и без моделей Whisper
+﻿# Builds the portable Speechbrew folder for Windows x64.
+# Only the developer needs it. No administrator rights required, nothing is installed into the system.
+#   powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 [steps]
+#   steps: python llvm conda source models engine ffmpeg nemo app   (no arguments: all of them in order)
+#   release: a separate step, packs the finished folder into an archive without personal data and Whisper models
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Steps)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-(Get-Process -Id $PID).PriorityClass = 'BelowNormal'  # не мешаем работать за компьютером
+(Get-Process -Id $PID).PriorityClass = 'BelowNormal'  # do not get in the way of other work on the computer
 
 $WhisperTag = 'v1.9.6'
 $PyRelease  = '20261215'
@@ -15,7 +15,7 @@ $PyVersion  = '3.13.18'
 $LlvmTag    = '20261215'
 $LlvmSha    = '3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797'
 $FfmpegVer  = '9.0.2'
-$FfmpegSha  = '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'  # подпись FFmpeg проверена
+$FfmpegSha  = '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'  # FFmpeg's signature is verified
 $ZlibVer    = '1.4'
 $ZlibSha    = '4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c'
 $NemoVer    = '0.4.0'
@@ -40,14 +40,14 @@ function Run([string]$exe, [string[]]$argv) {
   $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   & $exe @argv 2>&1 | ForEach-Object { "$_" }
   $code = $LASTEXITCODE; $ErrorActionPreference = $old
-  if ($code -ne 0) { throw "$exe завершился с кодом $code" }
+  if ($code -ne 0) { throw "$exe exited with code $code" }
 }
 function Fetch($url, $file, $sha) {
   if (-not (Test-Path $file)) {
     Run curl.exe @('-fL', '--retry', '5', '--retry-all-errors', '-C', '-', '-sS', '-o', "$file.part", $url)
     Move-Item "$file.part" $file
   }
-  if ($sha -and (Get-FileHash $file -Algorithm SHA256).Hash -ne $sha) { throw "Контрольная сумма не совпала: $file" }
+  if ($sha -and (Get-FileHash $file -Algorithm SHA256).Hash -ne $sha) { throw "Checksum mismatch: $file" }
 }
 
 function Step-python {
@@ -88,10 +88,10 @@ function Step-models {
 }
 function Step-engine {
   $out = "$Cache\engine-build"; $c = $Conda.Replace('\','/'); $l = $Llvm.Replace('\','/')
-  # Поиск речи всегда берёт 4 потока и на процессоре с двумя потоками почти зависает. Ему хватает одного.
+  # Speech detection always takes 4 threads and almost hangs on a CPU with two. One is enough for it.
   $file = "$Cache\whisper.cpp\src\whisper.cpp"; $text = [IO.File]::ReadAllText($file)
   $line = 'vad_ctx_params = whisper_vad_default_context_params();'; $fix = ' vad_ctx_params.n_threads = 1;'
-  if (-not $text.Contains($line)) { throw 'whisper.cpp изменился: проверь число потоков в поиске речи' }
+  if (-not $text.Contains($line)) { throw 'whisper.cpp has changed: check the number of threads in speech detection' }
   if (-not $text.Contains($line + $fix)) { [IO.File]::WriteAllText($file, $text.Replace($line, $line + $fix)) }
   $old = $env:PATH
   $env:PATH = "$Llvm\bin;$Conda\Library\bin;$Conda;$env:SystemRoot\System32;$env:SystemRoot"
@@ -121,7 +121,7 @@ function Step-ffmpeg {
   foreach ($n in "ffmpeg-$FfmpegVer", "zlib-$ZlibVer") {
     if (-not (Test-Path "$src\$n")) { Run tar.exe @('-xf', "$Cache\$n.tar.xz", '-C', $src) }
   }
-  $git = Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)   # bash из Git для Windows
+  $git = Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)   # bash from Git for Windows
   $old = $env:PATH; $env:EXTRA_LDFLAGS = '-static'
   $env:PATH = "$git\usr\bin;$Llvm\bin;$Cache\conda\ffmpeg\Library\bin;$env:SystemRoot\System32"
   try {
@@ -131,7 +131,7 @@ function Step-ffmpeg {
   } finally { $env:PATH = $old }
 }
 function Step-nemo {
-  # Движок быстрого живого текста. Готовая сборка NVIDIA для процессора, рядом свои ggml*.dll, поэтому отдельная папка.
+  # The engine for fast live text. NVIDIA's ready-made CPU build, it comes with its own ggml*.dll, hence a separate folder.
   $name = "nemo-speech-$NemoVer-windows-x86_64-cpu"; $out = "$Dist\engine\nemo"
   Fetch "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v$NemoVer/$name.zip" "$Cache\$name.zip" $NemoSha
   foreach ($d in $out, "$Cache\$name") { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
@@ -148,12 +148,12 @@ function Step-app {
   Copy-Item "$Root\README*.md","$Root\LICENSE" $Dist
   if (Test-Path "$Dist\licenses") { Remove-Item -Recurse -Force "$Dist\licenses" }
   Copy-Item -Recurse "$Root\licenses" "$Dist\licenses"
-  # LGPL: исходники FFmpeg и способ сборки идут вместе с программой
+  # LGPL: FFmpeg's sources and build recipe ship with the program
   New-Item -ItemType Directory -Force "$Dist\licenses\ffmpeg-source" | Out-Null
   Fetch "https://ffmpeg.org/releases/ffmpeg-$FfmpegVer.tar.xz" "$Cache\ffmpeg-$FfmpegVer.tar.xz" $FfmpegSha
   Fetch "https://github.com/madler/zlib/releases/download/v$ZlibVer/zlib-$ZlibVer.tar.xz" "$Cache\zlib-$ZlibVer.tar.xz" $ZlibSha
   Copy-Item "$Cache\ffmpeg-$FfmpegVer.tar.xz","$Cache\zlib-$ZlibVer.tar.xz","$Root\tools\build_ffmpeg.sh" "$Dist\licenses\ffmpeg-source"
-  if (-not (Test-Path "$Llvm\bin")) {  # компилятор нужен только для самого exe
+  if (-not (Test-Path "$Llvm\bin")) {  # the compiler is only needed for the exe itself
     if (Test-Path "$Dist\Speechbrew.exe") { return }
     Step-llvm
   }
@@ -166,11 +166,11 @@ function Step-app {
   } finally { Pop-Location }
 }
 function Step-release {
-  # Только перечисленное: настройки, записи, тексты и свои модели в архив не попадают.
+  # Only what is listed: settings, recordings, texts and the user's own models do not get into the archive.
   $items = @('app','engine','licenses','runtime','LICENSE','README.md','README.ru.md','Speechbrew.exe',"models/$VadModel")
   $name = Join-Path (Split-Path -Parent $Root) "Speechbrew-$Version-windows-x64"
   Run "$Dist\runtime\python\python.exe" (@('-X','utf8','-B',"$Root\tools\pack.py",$Dist,"$name.zip") + $items)
 }
 
 if (-not $Steps) { $Steps = 'python','llvm','conda','source','models','engine','ffmpeg','nemo','app' }
-foreach ($s in $Steps) { $t = Get-Date; & "Step-$s"; "[$s] готово за {0:N0} с" -f ((Get-Date) - $t).TotalSeconds }
+foreach ($s in $Steps) { $t = Get-Date; & "Step-$s"; "[$s] done in {0:N0} s" -f ((Get-Date) - $t).TotalSeconds }

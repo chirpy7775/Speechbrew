@@ -1,5 +1,5 @@
-"""Первый запуск без моделей: настоящая загрузка самой маленькой и распознавание, потом Nemotron. Нужны интернет
-и собранная программа (папка Speechbrew рядом с исходниками или путь к ней в SPEECHBREW_BUILD)."""
+"""First launch without models: a real download of the smallest one and transcription, then Nemotron. Needs the internet
+and a built program (the Speechbrew folder next to the sources, or its path in SPEECHBREW_BUILD)."""
 import os
 import shutil
 import unittest
@@ -16,7 +16,7 @@ import window
 BUILD = Path(os.environ.get("SPEECHBREW_BUILD") or SOURCE.parent / "Speechbrew")
 
 
-@unittest.skipUnless((BUILD / "engine").exists(), "нет собранной программы")
+@unittest.skipUnless((BUILD / "engine").exists(), "no built program")
 class FirstStart(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,7 +41,7 @@ class FirstStart(unittest.TestCase):
         self.assertTrue(until(lambda: text.exists() and not w.job, 120))
         self.assertGreater(len(text.read_text("utf-8-sig")), 100)
 
-        # быстрый живой текст: галка сама скачивает для него модель
+        # fast live text: the checkbox downloads the model for it by itself
         QMessageBox.question = lambda *_: QMessageBox.Yes
         w.settings.fast.setChecked(True)
         self.assertTrue(dialog.download)

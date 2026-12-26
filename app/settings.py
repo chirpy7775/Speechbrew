@@ -11,18 +11,18 @@ DEFAULTS = {
     "device": "auto",        # auto | cpu | gpu:N
     "accurate": True,
     "skip_silence": True,
-    "threads": 0,            # 0 = подобрать автоматически
+    "threads": 0,            # 0 = choose automatically
     "formats": ["txt", "srt"],
     "timecodes": False,
     "live": True,
-    "fast_live": False,      # серый текст пишет Nemotron, а не Whisper
-    "redo": True,            # после записи распознать её целиком вместо чернового живого текста
-    "beside": True,          # класть текст рядом с исходным файлом
+    "fast_live": False,      # grey text is written by Nemotron, not Whisper
+    "redo": True,            # after recording, transcribe it as a whole to replace the rough live text
+    "beside": True,          # put the text next to the source file
     "source": "both",        # mic | desktop | both
-    "mic": "",               # "" = устройство по умолчанию
+    "mic": "",               # "" = default device
     "speaker": "",
-    "folder": "",            # откуда последний раз добавляли файлы
-    "prepared": [],          # какие видеокарты с какими моделями уже подготовлены, см. warm_up
+    "folder": "",            # where files were last added from
+    "prepared": [],          # which GPUs are already prepared with which models, see warm_up
 }
 
 LANGUAGES = [
@@ -62,7 +62,7 @@ class Settings(dict):
         if self[key] == value:
             return
         self[key] = value
-        # сначала пишем рядом, потом подменяем: сбой посреди записи не сбросит настройки
+        # write next to it first, then replace: a crash halfway will not reset the settings
         fresh = self.path.with_suffix(".tmp")
         try:
             with open(fresh, "w", encoding="utf-8") as f:

@@ -1,4 +1,4 @@
-"""Рисует значок программы: app/icon.png и tools/icon.ico."""
+"""Draws the program's icon: app/icon.png and tools/icon.ico."""
 import os
 import struct
 from pathlib import Path

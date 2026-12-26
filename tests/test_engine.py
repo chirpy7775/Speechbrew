@@ -1,5 +1,5 @@
-"""Настоящее распознавание. Нужна собранная программа: папка Speechbrew рядом с исходниками
-или путь к ней в переменной SPEECHBREW_BUILD."""
+"""Real transcription. Needs a built program: the Speechbrew folder next to the sources
+or its path in the SPEECHBREW_BUILD variable."""
 import os
 import shutil
 import subprocess
@@ -21,7 +21,7 @@ SPEECH = SOURCE / "tests" / "speech_ru.mp3"
 MODEL = "ggml-small-q5_1.bin"
 
 
-@unittest.skipUnless((BUILD / "models" / MODEL).exists(), "нет собранной программы")
+@unittest.skipUnless((BUILD / "models" / MODEL).exists(), "no built program")
 class Engine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -33,7 +33,7 @@ class Engine(unittest.TestCase):
                 except OSError:
                     shutil.copy(BUILD / "models" / m, paths.MODELS / m)
         cls.gpus = devices.find_gpus()
-        print("\nвидеокарты:", [g["name"] for g in cls.gpus])
+        print("\nGPUs:", [g["name"] for g in cls.gpus])
         cls.cfg = dict(model=MODEL, language="ru", device="auto", accurate=True, skip_silence=True, threads=0)
 
     def run_job(self, job):
@@ -64,7 +64,7 @@ class Engine(unittest.TestCase):
         self.assertRegex(logged.output[-1], "Extracting audio .* Loading model .* Finding speech .* "
                                             "First text .* Transcribing ")
         self.check(segments)
-        for start, end, text in segments:  # субтитры читаемой длины
+        for start, end, text in segments:  # subtitles of a readable length
             self.assertLessEqual(len(text), engine.CUE + 5)
             self.assertLess(end - start, 12)
         self.assertNotRegex(export.plain(segments), r"\w-?\n\w")
@@ -102,7 +102,7 @@ class Engine(unittest.TestCase):
         self.assertEqual(error, "")
         self.check(segments)
         self.assertLessEqual(max(len(s[2]) for s in segments), engine.CUE + 5)
-        if self.gpus:  # на процессоре сборочной машины черновики могут не успевать
+        if self.gpus:  # on the build machine's CPU the drafts may not keep up
             self.assertNotIn(shown[0], segments)
         self.assertIsNone(shown[-1])
 

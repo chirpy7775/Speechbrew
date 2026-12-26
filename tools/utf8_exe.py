@@ -1,5 +1,5 @@
-"""Включает готовой программе UTF-8 вместо кодировки системы: python utf8_exe.py <файл.exe>
-Без этого движок Nemotron не открывает модель, если в пути к папке есть русские буквы."""
+"""Makes a finished program use UTF-8 instead of the system encoding: python utf8_exe.py <file.exe>
+Without it the Nemotron engine cannot open the model if the folder's path has Russian letters."""
 import ctypes
 import sys
 from ctypes import wintypes as w

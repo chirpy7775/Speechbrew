@@ -1,4 +1,4 @@
-"""Список моделей и их загрузка в папку models."""
+"""The list of models and downloading them to the models folder."""
 import hashlib
 import shutil
 import threading
@@ -18,7 +18,7 @@ URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 class Model:
     file: str
     title: str
-    size: int  # байт
+    size: int  # bytes
     sha256: str
     note: str
     url: str = URL
@@ -50,7 +50,7 @@ CATALOG = [
           "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
           "Uncompressed, needs a powerful GPU"),
 ]
-# Не для файлов: только серый текст во время записи, см. fast_draft
+# Not for files: only grey text during recording, see fast_draft
 FAST = Model("nemotron-3.5-asr-streaming-0.6b.q8_0.gguf", "Nemotron", 742_090_464,
              "3fc991d3badad7277c11030a7519832cddaf2057aafed6d4b25147e953a070b1",
              "Only for text while recording",
@@ -60,7 +60,7 @@ PREFERRED = "ggml-large-v3-turbo-q5_0.bin"
 
 
 def installed():
-    """[(файл, название)]: каталог по порядку, затем модели, добавленные вручную."""
+    """[(file, name)]: the catalog in order, then models added by hand."""
     files = {p.name for p in MODELS.glob("*.bin") if "silero" not in p.name}
     known = [(m.file, m.title) for m in CATALOG if m.file in files]
     return known + [(f, f) for f in sorted(files - BY_FILE.keys())]
@@ -76,7 +76,7 @@ def human(size):
 
 class Download(QThread):
     progress = Signal(int)
-    done = Signal(str)  # пустая строка = успех, иначе текст ошибки
+    done = Signal(str)  # empty string = success, otherwise the error text
 
     def __init__(self, model, parent=None):
         super().__init__(parent)

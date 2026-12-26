@@ -1,4 +1,4 @@
-"""Окно Models: скачать модель или удалить."""
+"""The Models window: download or delete a model."""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
@@ -12,7 +12,7 @@ class ModelsDialog(QDialog):
     changed = Signal()
 
     def __init__(self, parent, busy):
-        """busy() - идёт ли работа: пока идёт, модели удалять нельзя."""
+        """busy() - whether work is in progress: models cannot be deleted meanwhile."""
         super().__init__(parent)
         self.busy = busy
         self.setWindowTitle("Models")
@@ -70,7 +70,7 @@ class ModelsDialog(QDialog):
         self.refresh_buttons()
 
     def suggest(self):
-        """Моделей ещё нет: подсказываем, что скачать."""
+        """There are no models yet: suggest what to download."""
         if not self.download and not self.current():
             self.select(models.PREFERRED)
             self.message.setText("There are no models yet. Download one to start. Large v3 Turbo is the best choice, "

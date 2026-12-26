@@ -1,4 +1,4 @@
-"""Куда и под каким именем ложатся тексты. Чужие и старые файлы не затираются никогда."""
+"""Where texts go and under what names. Old files and files of others are never overwritten."""
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -8,17 +8,17 @@ import paths
 
 @dataclass
 class Draft:
-    """Живой текст записи, пока не готов чистовой."""
+    """Live text of a recording until the final text is ready."""
     segments: list
-    files: dict = field(default_factory=dict)  # файл черновика -> содержимое, чтобы заметить правки пользователя
+    files: dict = field(default_factory=dict)  # draft file -> its contents, to notice the user's edits
 
     def much_longer_than(self, segments):
-        """Чистовой прогон потерял больше половины текста: такой черновик выбрасывать нельзя."""
+        """The final pass lost more than half of the text: such a draft must not be thrown away."""
         draft, clean = (sum(len(text) for _, _, text in s) for s in (self.segments, segments))
         return draft > clean * 2
 
     def discard(self):
-        """Чистовой текст сохранён, черновик больше не нужен. Если его успели поправить руками, не трогаем."""
+        """The final text is saved, the draft is no longer needed. If the user has edited it, it is left alone."""
         for path, data in self.files.items():
             try:
                 if path.read_bytes() == data:
@@ -32,8 +32,8 @@ class Saver:
         self.cfg = cfg
 
     def save(self, segments, name, source=None):
-        """Возвращает пути сохранённых файлов. Рядом с файлом писать нельзя (диск только для чтения,
-        флешку вынули) - кладём в transcriptions, чтобы текст не пропал."""
+        """Returns the paths of the saved files. If the file's folder is not writable (read-only disk,
+        USB stick removed), they go to transcriptions so that the text is not lost."""
         folder = self._beside(source)
         if folder:
             try:
@@ -43,14 +43,14 @@ class Saver:
         return self._write(paths.TRANSCRIPTS, segments, name)
 
     def save_partial(self, segments, name, source=None):
-        """Недоделанный текст. Не вышло сохранить - вернёт пустой список."""
+        """Unfinished text. Returns an empty list if it could not be saved."""
         try:
             return self.save(list(segments), f"{name} (incomplete)", source) if segments else []
         except OSError:
             return []
 
     def told(self, files, source=None):
-        """Куда сохранили, словами для пользователя."""
+        """Where it was saved, in words for the user."""
         names = ", ".join(f.name for f in files)
         if files[0].parent != paths.TRANSCRIPTS:
             return f"{names} next to the file"
@@ -59,7 +59,7 @@ class Saver:
         return names
 
     def _beside(self, source):
-        """Папка исходного файла, если текст надо класть рядом с ним. Записей с микрофона это не касается."""
+        """The source file's folder, if the text should go next to it. Does not apply to recordings."""
         folder = Path(source).parent if source and self.cfg["beside"] else paths.RECORDINGS
         return None if folder == paths.RECORDINGS else folder
 
@@ -69,14 +69,14 @@ class Saver:
         try:
             for fmt in self.cfg["formats"] or ["txt"]:
                 path = base.with_name(f"{base.stem}.{fmt}")
-                # Старому Блокноту нужна метка UTF-8, плееры на ней спотыкаются
+                # The old Notepad needs the UTF-8 mark, players stumble over it
                 encoding = "utf-8-sig" if fmt == "txt" and paths.WINDOWS else "utf-8"
-                # "x": только новый файл, чужой не затрётся, даже если появился секунду назад
+                # "x": only a new file, nothing is overwritten even if it appeared a second ago
                 with open(path, "x", encoding=encoding) as f:
                     saved.append(path)
                     f.write(export.FORMATS[fmt](segments))
         except Exception:
-            for path in saved:  # не оставляем половину
+            for path in saved:  # do not leave half of the files
                 path.unlink(missing_ok=True)
             raise
         return saved

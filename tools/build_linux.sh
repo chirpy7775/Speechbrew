@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Собирает переносимую папку dist/Speechbrew для Linux x86_64.
-# Нужен только на машине разработчика. Права root не нужны.
-# ВНИМАНИЕ: сборка под Linux целиком ещё не проверялась. Нужно от 4 ГБ свободной памяти.
+# Builds the portable dist/Speechbrew folder for Linux x86_64.
+# Only needed on the developer's machine. Root is not required.
+# WARNING: the full Linux build has not been tested yet. Needs at least 4 GB of free memory.
 #
-#   tools/build_linux.sh            собрать всё
-#   tools/build_linux.sh python     только один шаг: python | toolchain | engine | ffmpeg | models | app
+#   tools/build_linux.sh            build everything
+#   tools/build_linux.sh python     a single step: python | toolchain | engine | ffmpeg | models | app
 set -euo pipefail
 
 WHISPER_TAG=v1.9.6
@@ -23,7 +23,7 @@ JOBS="${JOBS:-$(nproc)}"
 ENV="$CACHE/toolchain/env"
 mkdir -p "$CACHE" "$DIST"/{runtime,engine,models,app}
 
-fetch() { # url файл
+fetch() { # url file
   [ -s "$2" ] || { curl -fL --retry 3 -sS -o "$2.part" "$1" && mv "$2.part" "$2"; }
 }
 
@@ -56,7 +56,7 @@ step_toolchain() {
 step_engine() {
   local src="$CACHE/whisper.cpp" out="$CACHE/engine-build"
   [ -d "$src" ] || git clone -q --depth 1 -b "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp "$src"
-  # Поиск речи всегда берёт 4 потока и на процессоре с двумя потоками почти зависает. Ему хватает одного.
+  # Speech detection always takes 4 threads and almost hangs on a CPU with two. One is enough for it.
   sed -i 's/\(vad_ctx_params = whisper_vad_default_context_params();\)$/\1 vad_ctx_params.n_threads = 1;/' "$src/src/whisper.cpp"
   grep -q 'vad_ctx_params.n_threads = 1;' "$src/src/whisper.cpp"
   local cross="$ENV/bin/x86_64-conda-linux-gnu"
@@ -72,8 +72,8 @@ step_engine() {
     -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_OPENMP=OFF \
     -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DWHISPER_SDL2=OFF
-  # Vulkan-плагин прожорлив по памяти, поэтому он собирается отдельно и в один поток.
-  # choom: если память кончится, система завершит сборку, а не чужие программы.
+  # The Vulkan plugin is memory hungry, so it is built separately and in one thread.
+  # choom: if memory runs out, the system ends the build and not other programs.
   PATH="$ENV/bin:$PATH" choom -n 1000 -- cmake --build "$out" -j "$JOBS" --target whisper-cli whisper-server
   PATH="$ENV/bin:$PATH" choom -n 1000 -- cmake --build "$out" -j "${VULKAN_JOBS:-1}"
   rm -rf "$DIST/engine"; mkdir -p "$DIST/engine"
@@ -114,7 +114,7 @@ step_app() {
   rm -rf "$DIST/licenses"; cp -r "$ROOT/licenses" "$DIST/licenses"
   mkdir -p "$DIST/licenses/ffmpeg-source"
   cp "$CACHE/ffmpeg-$FFMPEG_VERSION.tar.xz" "$CACHE/zlib-$ZLIB_VERSION.tar.xz" "$ROOT/tools/build_ffmpeg.sh" "$DIST/licenses/ffmpeg-source/"
-  # Библиотеки, которые нужны Qt под X11, но на чистой системе часто отсутствуют.
+  # Libraries that Qt needs under X11 but a clean system often lacks.
   local qtlib; qtlib="$(echo "$DIST"/runtime/python/lib/python3*/site-packages/PySide6/Qt/lib)"
   local l
   for l in libxcb-cursor.so.0 libxcb-icccm.so.4 libxcb-image.so.0 libxcb-keysyms.so.1 \
@@ -123,7 +123,7 @@ step_app() {
     chmod u+w "$qtlib/$l"
     "$ENV/bin/patchelf" --set-rpath '$ORIGIN' "$qtlib/$l"
   done
-  # На флешках с FAT/exFAT нет символических ссылок, поэтому заменяем их файлами.
+  # USB sticks with FAT/exFAT have no symbolic links, so they are replaced with files.
   find "$DIST" -type l | while read -r l; do
     if [ -f "$l" ]; then cp -L --remove-destination "$(readlink -f "$l")" "$l"; else rm "$l"; fi
   done
@@ -136,5 +136,5 @@ else
   step_toolchain; step_engine; step_ffmpeg
   wait $p1; wait $p2
   step_app
-  echo "Готово: $DIST"
+  echo "Done: $DIST"
 fi

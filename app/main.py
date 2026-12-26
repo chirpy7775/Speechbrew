@@ -6,20 +6,20 @@ import paths
 
 
 def open_log():
-    """Журнал дописывается, чтобы ошибка не пропала при следующем запуске."""
+    """The log is appended to, so that an error is not lost on the next launch."""
     path = paths.DATA / "log.txt"
     try:
         if path.stat().st_size > 1_000_000:
             path.replace(path.with_name("log.old.txt"))
     except OSError:
-        pass  # журнала ещё нет или его держит второе окно
+        pass  # there is no log yet, or a second window holds it
     return open(path, "a", encoding="utf-8", buffering=1)
 
 
 def main():
     try:
         paths.prepare()
-        if sys.stderr is None:  # pythonw: консоли нет, пишем в файл
+        if sys.stderr is None:  # pythonw: there is no console, write to a file
             sys.stdout = sys.stderr = open_log()
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
         logging.info("Speechbrew %s started", paths.VERSION)

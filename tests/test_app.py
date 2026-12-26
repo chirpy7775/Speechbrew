@@ -51,12 +51,12 @@ class FakeRecorder(QThread):
 
 
 class FakeJob(QThread):
-    """Стоит вместо FileJob и LiveJob: выдаёт две фразы и ждёт."""
+    """Stands in for FileJob and LiveJob: gives two phrases and waits."""
     segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
     draft = Signal(object)
     lag, done = Signal(float), Signal(object, str)
     made, hold = [], True
-    heard, clean = HEARD, None  # что услышит первый прогон и все следующие (None - то же самое)
+    heard, clean = HEARD, None  # what the first pass hears and what all later ones hear (None - the same)
 
     def __init__(self, source, cfg, gpus, parent):
         super().__init__(parent)
@@ -80,7 +80,7 @@ class FakeJob(QThread):
 
 
 class FakeWarmUp(QThread):
-    """Вместо подготовки видеокарты: ничего не делает, но может тянуть время."""
+    """Replaces GPU preparation: does nothing but can take its time."""
     done = Signal(bool)
     made, hold = [], False
 
@@ -99,7 +99,7 @@ class FakeWarmUp(QThread):
 
 
 class FakeDownload(QThread):
-    """Вместо загрузки модели: сразу кладёт файл или сообщает об ошибке."""
+    """Replaces model download: puts the file in place at once or reports an error."""
     progress, done = Signal(int), Signal(str)
     error = ""
 
@@ -114,7 +114,7 @@ class FakeDownload(QThread):
 
 
 class FakeNemo(threading.Thread):
-    """Вместо движка Nemotron: на каждые полсекунды звука отвечает словом, это время в записи."""
+    """Replaces the Nemotron engine: answers every half second of audio with a word, which is the time in the recording."""
 
     def __init__(self, until=1e9):
         super().__init__(daemon=True)
@@ -230,7 +230,7 @@ class App(unittest.TestCase):
         queue_list.show_in_folder = lambda p: opened.append(("show", p.name))
         actions = lambda: [a for a in w.queue.menu(row).actions() if not a.isSeparator()]
         try:
-            self.assertEqual([a.isEnabled() for a in actions()], [True, False, True, False, True])  # текста ещё нет
+            self.assertEqual([a.isEnabled() for a in actions()], [True, False, True, False, True])  # there is no text yet
             w.queue.show_file(row)
             FakeJob.hold = False
             self.assertEqual(actions()[0].text(), "Transcribe")
@@ -270,7 +270,7 @@ class App(unittest.TestCase):
         self.assertIn("Could not save", w.file_status.text())
 
     def dictate(self, w):
-        """Записывает заметку с живым текстом до начала чистового прогона."""
+        """Records a note with live text up to the start of the final pass."""
         w.start_record()
         self.assertTrue(until(lambda: w.live and len(w.panel.segments) == 2, 5))
         name = w.recording.path.stem
@@ -318,7 +318,7 @@ class App(unittest.TestCase):
         w.job.segment.emit((1, 2, "И ещё одна."))
         spin(50)
         self.assertEqual(w.panel.text.toPlainText(), "Чистая фраза. И ещё одна.")
-        w.toggle_queue()  # прогон остановлен, полный текст есть только в черновике
+        w.toggle_queue()  # the pass is stopped, the full text is only in the draft
         self.assertTrue(until(lambda: not w.job, 5))
         self.assertEqual(w.panel.title.text(), f"{name}.wav (draft)")
         self.assertIn("Первая", w.panel.text.toPlainText())
@@ -346,7 +346,7 @@ class App(unittest.TestCase):
         w.panel.timecodes.setChecked(False)
         self.assertEqual(w.panel.text.toPlainText(), ready + " Привет, меняю работу")
 
-        w.add_files([self.lesson / "1.mp3"])  # уходим на другую строку и возвращаемся
+        w.add_files([self.lesson / "1.mp3"])  # go to another row and come back
         w.queue.setCurrentItem(w.queue.topLevelItem(1))
         self.assertEqual(say("Привет, меняю работу на"), "")
         w.queue.setCurrentItem(w.recording)
@@ -374,7 +374,7 @@ class App(unittest.TestCase):
     def test_finished_recording_stays_on_screen(self):
         w = self.window()
         name = self.dictate(w)
-        w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"])  # движок уже работает, файлы идут следом
+        w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"])  # the engine is already running, the files come next
         FakeJob.hold = False
         self.assertTrue(until(lambda: len(self.texts(self.lesson)) == 4 and not w.job, 8))
         self.assertEqual((w.panel.title.text(), len(w.panel.segments)), (f"{name}.wav", 2))
@@ -445,7 +445,7 @@ class App(unittest.TestCase):
                 self.assertEqual(dialog.current(), models.FAST.file)
                 self.assertTrue(until(lambda: not dialog.download, 5))
                 self.assertEqual((box.isChecked(), w.cfg["fast_live"]), (not FakeDownload.error,) * 2)
-            self.assertEqual(w.settings.model.findData(models.FAST.file), -1)  # файлы им не распознать
+            self.assertEqual(w.settings.model.findData(models.FAST.file), -1)  # it cannot transcribe files
             self.assertTrue(fast_draft.ready(w.cfg))
             self.assertFalse(fast_draft.ready({**w.cfg, "language": "kk"}))
             w.settings.live.setChecked(False)
@@ -505,7 +505,7 @@ class App(unittest.TestCase):
         base.write_bytes(b"x")
         self.addCleanup(base.unlink)
         w = self.window()
-        self.assertEqual(FakeWarmUp.made, ["ggml-small-q5_1.bin"])  # второй запуск программы
+        self.assertEqual(FakeWarmUp.made, ["ggml-small-q5_1.bin"])  # the second launch of the program
         w.settings.model.setCurrentIndex(w.settings.model.findData(base.name))
         self.assertTrue(until(lambda: not w.warm, 5))
         w.settings.model.setCurrentIndex(w.settings.model.findData("ggml-small-q5_1.bin"))
@@ -522,11 +522,11 @@ class App(unittest.TestCase):
         w.toggle_queue()
         self.assertTrue(until(lambda: not w.job, 5))
         w.settings.device.setCurrentIndex(w.settings.device.findData("auto"))
-        self.assertTrue(w.warm)  # в прошлый раз не закончили
+        self.assertTrue(w.warm)  # it was not finished last time
         w.start_record()
         self.assertTrue(until(lambda: w.live, 5))
         self.assertEqual((w.warm, w.cfg["prepared"]), (None, []))
-        w.close()  # на середине подготовки тоже
+        w.close()  # in the middle of preparation too
         w = self.window(ready=False)
         self.assertTrue(until(lambda: w.warm, 5))
 
@@ -557,7 +557,7 @@ class App(unittest.TestCase):
         finally:
             export.FORMATS["srt"] = real
         self.assertEqual([r.text(1) for r in w.queue.rows("error", "done")], ["Not saved", "Done"])
-        self.assertEqual(self.texts(self.lesson), ["2.srt", "2.txt"])  # и половины от первого не осталось
+        self.assertEqual(self.texts(self.lesson), ["2.srt", "2.txt"])  # and not even half of the first one is left
         self.assertEqual(w.go.text(), "Start")
 
     def test_recording_without_draft_still_gets_its_text(self):
@@ -579,7 +579,7 @@ class App(unittest.TestCase):
                     self.assertTrue(until(lambda: w.job, 5))
                 w.saver.save, FakeJob.hold = save, False
                 if "draft" in trouble:
-                    self.assertIn("Первая", w.panel.text.toPlainText())  # живой текст виден, хоть и не сохранён
+                    self.assertIn("Первая", w.panel.text.toPlainText())  # the live text is visible even though it is not saved
                     self.assertTrue(until(lambda: not w.job, 5))
                     self.assertEqual(self.texts(), [f"{name}.srt", f"{name}.txt"])
                 else:
@@ -600,7 +600,7 @@ class App(unittest.TestCase):
         self.assertIn("code 5). Text so far is saved: 1 (incomplete).txt", w.file_status.text())
 
     def test_unsaved_draft_is_saved_on_exit(self):
-        FakeJob.clean = ()  # и чистовой прогон ничего не найдёт
+        FakeJob.clean = ()  # and the final pass finds nothing
         w = self.window()
         save, w.saver.save = w.saver.save, lambda *a: (_ for _ in ()).throw(OSError("disk full"))
         with self.assertLogs("window"):
@@ -635,7 +635,7 @@ class App(unittest.TestCase):
         w.job.finish()
         self.assertTrue(until(lambda: w.live and len(w.recording.segments) == 2, 5))
         self.assertEqual((w.job, len(w.queue.rows("done")), len(w.queue.rows("wait"))), (None, 1, 1))
-        self.assertEqual(w.shown.path.stem, "1")  # готовый текст с экрана не убираем
+        self.assertEqual(w.shown.path.stem, "1")  # finished text stays on the screen
         FakeJob.hold = False
         w.toggle_record()
         self.assertTrue(until(lambda: len(w.queue.rows("done")) == 3, 5))
@@ -686,7 +686,7 @@ class App(unittest.TestCase):
         spin(50)
         self.assertEqual(w.panel.text.toPlainText(), "Первая фраза. Вторая фраза. Третья. Четвёртая.")
         new.setSelected(True)
-        w.remove_files()  # строку идущей записи убрать нельзя
+        w.remove_files()  # the row of a running recording cannot be removed
         self.assertEqual(w.queue.topLevelItemCount(), 2)
 
     def test_live_text_goes_before_files_while_gpu_is_searched(self):
@@ -747,7 +747,7 @@ class App(unittest.TestCase):
         self.assertTrue(w.models_dialog.get.isEnabled())
         self.assertIsNone(w.job)
         small.write_bytes(b"x")
-        w.models_dialog.changed.emit()  # модель скачалась
+        w.models_dialog.changed.emit()  # the model has been downloaded
         self.assertTrue(until(lambda: len(w.panel.segments) == 2, 5))
         w.models_dialog.close()
 
@@ -787,24 +787,24 @@ class Pure(unittest.TestCase):
         for loud, quiet in ((3000, 20), (100, 4)):
             cut = live_job.find_cut(np.concatenate([noise(6, loud), noise(.6, quiet), noise(2, loud)]), False) / 16000
             self.assertTrue(6 < cut < 6.6, cut)
-        gap = np.concatenate([noise(7, 3000), noise(.15, 300), noise(3, 3000)])  # речь без пауз
+        gap = np.concatenate([noise(7, 3000), noise(.15, 300), noise(3, 3000)])  # speech without pauses
         self.assertAlmostEqual(live_job.find_cut(gap, False) / 16000, 7.075, delta=.05)
 
     def test_phrase_ends_with_a_pause(self):
         rng = np.random.default_rng(0)
         noise = lambda sec, amp: rng.normal(0, amp, int(sec * 16000)).astype(np.int16)
         end = lambda *parts: live_job.phrase_end(np.concatenate([noise(*p) for p in parts])) / 16000
-        self.assertEqual(end((5, 3000)), 0)                                 # говорят без пауз
-        self.assertEqual(end((2, 20), (4, 3000)), 0)                        # пауза была до фразы
-        self.assertEqual(end((4, 3000), (.4, 20), (4, 3000)), 0)            # вдох посреди фразы
+        self.assertEqual(end((5, 3000)), 0)                                 # talking without pauses
+        self.assertEqual(end((2, 20), (4, 3000)), 0)                        # the pause was before the phrase
+        self.assertEqual(end((4, 3000), (.4, 20), (4, 3000)), 0)            # a breath in the middle of a phrase
         self.assertAlmostEqual(end((4, 3000), (.8, 20)), 4.4, delta=.1)
         self.assertAlmostEqual(end((4, 3000), (.8, 20), (1, 3000)), 4.4, delta=.1)
         self.assertAlmostEqual(end((4, 3000), (.8, 20), (3, 3000), (1, 20)), 8.3, delta=.1)
 
     def live(self, sound, think=0, sketch=None, nemo=None):
-        """Диктует впятеро быстрее обычного. Возвращает чистовые [(начало, длина, сколько уже записано)],
-        черновики [(начало, конец)] и всё, что выдано, по порядку. sketch - сколько секунд думать над черновиком,
-        nemo - движок, который пишет черновики вместо Whisper."""
+        """Dictates five times faster than normal. Returns final pieces [(start, length, how much is recorded so far)],
+        drafts [(start, end)] and everything given out, in order. sketch - how many seconds to think about a draft,
+        nemo - the engine that writes drafts instead of Whisper."""
         path, asked, drafts, shown, out = HOME / "steady.wav", [], [], [], []
         path.unlink(missing_ok=True)
 
@@ -839,7 +839,7 @@ class Pure(unittest.TestCase):
         self.assertTrue(job.wait(20000))
         self.assertEqual(out, [""])
         end = 0
-        for start, length, _ in asked:  # ничего не пропущено и не повторено
+        for start, length, _ in asked:  # nothing is skipped or repeated
             self.assertAlmostEqual(start, end, places=3)
             end = start + length
         self.assertAlmostEqual(end, len(sound) / 16000, places=2)
@@ -853,13 +853,13 @@ class Pure(unittest.TestCase):
     def test_phrase_is_drafted_while_spoken(self):
         asked, drafts, shown = self.live(self.speech((8, 3000), (1, 20), (6, 3000), (1, 20), (3, 3000)), sketch=0)
         self.assertEqual(len(asked), 3, asked)
-        self.assertAlmostEqual(asked[1][0], 8.4, delta=.4)  # разрезано в паузах
+        self.assertAlmostEqual(asked[1][0], 8.4, delta=.4)  # cut at the pauses
         self.assertAlmostEqual(asked[2][0], 15.4, delta=.4)
         for start, _, _ in asked[:2]:
             ends = [b for a, b in drafts if a == start]
-            self.assertGreaterEqual(len(ends), 3, drafts)   # фразу показывали, пока её говорили
+            self.assertGreaterEqual(len(ends), 3, drafts)   # the phrase was shown while it was being said
             self.assertEqual(ends, sorted(ends))
-        self.assertIsNone(shown[-1])                        # серого в конце не остаётся
+        self.assertIsNone(shown[-1])                        # no grey text is left at the end
 
     def test_speech_without_pauses(self):
         asked, _, _ = self.live(self.speech((40, 3000)), sketch=0)
@@ -867,21 +867,21 @@ class Pure(unittest.TestCase):
         self.assertLess(max(length for _, length, _ in asked), 16)
 
     def test_words_after_the_cut_do_not_blink(self):
-        """Разрезали посреди речи: слова после разреза остаются серыми до нового черновика."""
+        """Cut in the middle of speech: the words after the cut stay grey until a new draft."""
         _, _, shown = self.live(self.speech((9, 3000), (.4, 20), (11, 3000)), sketch=0)
         first = next(i for i, seg in enumerate(shown) if seg[2] == "Раз, два!")
         self.assertAlmostEqual(shown[first][1], 9.2, delta=.2)
         self.assertEqual((shown[first + 1][0], shown[first + 1][2]), (shown[first][1], "три"))
 
     def test_faster_text_goes_on_after_the_clean_one(self):
-        """Whisper занят чистовым текстом по полсекунды, а серый в это время не стоит на месте."""
+        """Whisper spends half a second on each final piece, and the grey text does not stand still meanwhile."""
         nemo = FakeNemo()
         asked, drafts, shown = self.live(self.speech((8, 3000), (1, 20), (6, 3000), (1, 20), (3, 3000)), .5, 0, nemo)
         self.assertEqual((len(asked), drafts, self.job.fast.failed), (3, [], False), asked)
         self.assertEqual(nemo.asked[0]["session"], {"sample_rate": 16000, "language": "ru-RU"})
         self.assertIsNone(shown[-1])
         for i, seg in enumerate(shown[:-1]):
-            if seg and seg[2] == "Раз, два!" and shown[i + 1]:  # серым осталось только сказанное после
+            if seg and seg[2] == "Раз, два!" and shown[i + 1]:  # only what was said later is still grey
                 words = [float(t) for t in shown[i + 1][2].split()]
                 self.assertTrue(0 < words[0] - seg[1] < 1, (seg, words))
                 self.assertEqual(shown[i + 1][0], seg[1])
@@ -897,7 +897,7 @@ class Pure(unittest.TestCase):
         self.assertIsNone(shown[-1])
 
     def test_fast_engine_skips_what_is_already_clean(self):
-        """Запись идёт давно, начало уже распознано: догонять его незачем."""
+        """The recording has been going for a while and its start is transcribed: no need to catch up on it."""
         path, shown, nemo = HOME / "long.wav", [], FakeNemo()
         path.unlink(missing_ok=True)
         wav = audio.WavFile(path)
@@ -929,11 +929,11 @@ class Pure(unittest.TestCase):
         self.assertEqual(hear("delta", 2, ""), (0, 1.5, "Он приехал на"))
         self.assertEqual(hear("completed", 3, "Он приехал на охоту."), (0, 3, "Он приехал на охоту."))
         self.assertEqual(hear("delta", 4, "Учитель"), (0, 4, "Он приехал на охоту. Учитель"))
-        self.assertEqual(fast.cut(.8), (.8, 4, "на охоту. Учитель"))  # обрывок «хал» не показываем
+        self.assertEqual(fast.cut(.8), (.8, 4, "на охоту. Учитель"))  # the rest of a cut word is not shown
         self.assertEqual(fast.cut(3), (3, 4, "Учитель"))
         self.assertIsNone(fast.cut(4))
         count = len(shown)
-        hear("delta", 4.2, " же")     # запоздавшее слово: чистовой текст его уже содержит
+        hear("delta", 4.2, " же")     # a late word: the final text already has it
         self.assertEqual(len(shown), count)
         self.assertEqual(hear("delta", 5, " гимназии"), (4, 5, "гимназии"))
 
@@ -945,7 +945,7 @@ class Pure(unittest.TestCase):
     def test_repeats_are_dropped(self):
         clean = live_job.without_loops
         self.assertEqual(clean("Рассказывали разные истории. " * 5 + "Конец."), "Рассказывали разные истории. Конец.")
-        self.assertEqual(clean("Он жил у реки, у реки, да"), "Он жил у реки, у реки, да")  # два слова повторяют и люди
+        self.assertEqual(clean("Он жил у реки, у реки, да"), "Он жил у реки, у реки, да")  # people repeat two words as well
         self.assertEqual(clean("Он в пехотных пехотных пехотных пехотных"), "Он в пехотных")
         self.assertEqual(clean("раз два три раз два четыре"), "раз два три раз два четыре")
 
@@ -970,7 +970,7 @@ class Pure(unittest.TestCase):
     def test_slow_computer_takes_bigger_pieces(self):
         for sketch in (None, 0):
             lengths = [length for _, length, _ in self.live(self.speech((60, 3000)), 3, sketch)[0]]
-            self.assertGreater(max(lengths[:-1]), 13)  # на кусок уходит 15 с записи
+            self.assertGreater(max(lengths[:-1]), 13)  # each piece takes 15 s of recording
             self.assertLessEqual(max(lengths), 28)
 
     def test_tracks(self):

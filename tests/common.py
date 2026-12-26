@@ -1,4 +1,4 @@
-"""Общая подготовка: отдельная временная папка программы, чтобы не трогать настоящие записи."""
+"""Shared setup: a separate temporary program folder, so that real recordings are not touched."""
 import atexit
 import os
 import shutil
@@ -42,7 +42,7 @@ def until(condition, seconds):
 
 
 def dictate(job, source):
-    """Диктует файл живому тексту в темпе речи. Возвращает (всё показанное по порядку, итог)."""
+    """Dictates a file to live text at the speed of speech. Returns (everything shown, in order; the result)."""
     subprocess.run([paths.FFMPEG, "-v", "error", "-y", "-i", source, "-ar", "16000", "-ac", "1", HOME / "speech.wav"],
                    check=True, stdin=subprocess.DEVNULL)
     with wave.open(str(HOME / "speech.wav")) as f:
@@ -62,7 +62,7 @@ def dictate(job, source):
 
 
 class Device:
-    """Звуковое устройство, которое в реальном времени отдаёт постоянный уровень."""
+    """A sound device that delivers a constant level in real time."""
 
     def __init__(self, name, level=0.2, open_delay=0.0, fail=lambda: False):
         self.id = self.name = name
@@ -88,8 +88,8 @@ class Device:
 
 
 class WindowsDevice(Device):
-    """Как WASAPI: отдаёт звук порциями по 10 мс, хранит только размер буфера, в тишине молчит.
-    Звук здесь это растущий счётчик, поэтому видна любая вставка и потеря."""
+    """Like WASAPI: delivers audio in 10 ms portions, stores only one buffer, sends nothing during silence.
+    The audio here is a growing counter, so any insertion or loss is visible."""
     STEP = audio.RATE // 100
 
     def recorder(self, rate, channels, blocksize):
@@ -117,7 +117,7 @@ class WindowsDevice(Device):
 
 
 def record(find, seconds, source="both", name="r.wav", during=None):
-    """Пишет через настоящий Recorder. Возвращает (уровни 0..1, предупреждения, итог)."""
+    """Records through the real Recorder. Returns (levels 0..1, warnings, result)."""
     audio._find = find
     (paths.RECORDINGS / name).unlink(missing_ok=True)
     warnings, done = [], []

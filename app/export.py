@@ -1,4 +1,4 @@
-"""Сегмент = (начало, конец, текст), время в секундах."""
+"""Segment = (start, end, text), time in seconds."""
 
 
 def stamp(sec, sep=","):
@@ -12,7 +12,7 @@ def clock(sec):
 
 
 def paragraph_break(prev, seg, length):
-    """Новый абзац после паузы или когда абзац уже длинный и фраза закончена."""
+    """A new paragraph starts after a pause, or when the paragraph is already long and the phrase is finished."""
     return seg[0] - prev[1] >= 2 or (length > 600 and prev[2].rstrip()[-1:] in ".!?…")
 
 
@@ -35,11 +35,11 @@ def timed(segments):
     return "".join(f"[{clock(a)}] {t}\n" for a, _, t in cues(segments))
 
 
-CUE_MAX, CUE_SECONDS = 84, 7     # субтитр: две строки по 42 знака, не дольше 7 с
+CUE_MAX, CUE_SECONDS = 84, 7     # a subtitle: two lines of 42 characters, no longer than 7 s
 
 
 def _words(segments):
-    """Слова с примерным временем: внутри фразы оно делится по числу знаков."""
+    """Words with approximate times: within a phrase, time is divided by the number of characters."""
     for a, b, text in segments:
         step, pos = (b - a) / max(1, len(text)), 0
         for word in text.split():
@@ -49,17 +49,17 @@ def _words(segments):
 
 
 def _cut_cost(word):
-    """Насколько плохо закончить субтитр этим словом."""
+    """How bad it is to end a subtitle with this word."""
     end = word.rstrip("\"'»”)")[-1:]
     if end and end in ".!?…。！？":
         return 0
     if end and end in ",;:—–-，、":
         return 0.4
-    return 1.8 if len(word) <= 3 else 1.0   # предлог или союз не отрываем от следующего слова
+    return 1.8 if len(word) <= 3 else 1.0   # do not separate a preposition or conjunction from the next word
 
 
 def _group(words):
-    """Делит слова между паузами на субтитры с наименьшей суммой неудобств."""
+    """Splits the words between pauses into subtitles with the lowest total penalty."""
     n = len(words)
     best, back = [0.0] + [float("inf")] * n, [0] * (n + 1)
     for end in range(1, n + 1):
@@ -83,8 +83,8 @@ def _group(words):
 
 
 def cues(segments):
-    """Субтитры из фраз. Движок режет фразы по числу знаков и оставляет обрывки в два слова,
-    поэтому слова собираются заново: по предложениям, запятым и паузам."""
+    """Subtitles made from phrases. The engine cuts phrases by character count and leaves two-word scraps,
+    so the words are put together again: by sentences, commas and pauses."""
     out, run = [], []
     for word in _words(segments):
         if run and word[0] - run[-1][1] >= 1:
@@ -95,7 +95,7 @@ def cues(segments):
 
 
 def two_lines(text, width=42):
-    """Субтитр переносится посередине, а не тянется через весь экран."""
+    """A subtitle is broken in the middle instead of stretching across the whole screen."""
     if len(text) <= width:
         return text
     spaces = [i for i, c in enumerate(text) if c == " "]

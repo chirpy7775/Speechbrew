@@ -1,7 +1,7 @@
 import json
 import unittest
 
-import common  # noqa: F401  путь к app
+import common  # noqa: F401  path to app
 from settings import DEFAULTS, Settings
 
 
@@ -29,7 +29,7 @@ class Stored(unittest.TestCase):
     def test_failed_write_keeps_the_old_file(self):
         cfg = Settings()
         cfg.put("language", "en")
-        cfg["folder"] = object()  # запись сорвётся посередине
+        cfg["folder"] = object()  # saving will fail halfway
         with self.assertRaises(TypeError):
             cfg.put("model", "x.bin")
         self.assertEqual(Settings()["language"], "en")

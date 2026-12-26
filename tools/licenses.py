@@ -1,6 +1,6 @@
-"""Собирает тексты лицензий в папку licenses. Запускать после обновления версий:
-    python tools/licenses.py <папка для скачанных исходников>
-Файл licenses/README.md пишется руками."""
+"""Collects license texts into the licenses folder. Run after updating versions:
+    python tools/licenses.py <folder for downloaded sources>
+The file licenses/README.md is written by hand."""
 import json
 import sys
 import tarfile
@@ -13,7 +13,7 @@ WHISPER = "v1.9.6"
 PYTHON_BUILD = "20261215"
 OUT = Path(__file__).resolve().parent.parent / "licenses"
 RAW = "https://raw.githubusercontent.com"
-GNU = f"{RAW}/FFmpeg/FFmpeg/n9.0.2"  # те же тексты, что на gnu.org
+GNU = f"{RAW}/FFmpeg/FFmpeg/n9.0.2"  # the same texts as on gnu.org
 
 COPY = {
     "GPL-3.0.txt": f"{GNU}/COPYING.GPLv3",
@@ -44,7 +44,7 @@ JOIN = {
                   "zlib-ng", "zlib", "zstd")
     ],
 }
-# В сборку для Windows не входит: другие системы, тесты, примеры, утилиты сборки.
+# Not part of the Windows build: other systems, tests, examples, build tools.
 SKIP = ("cmake/", "tests/", "examples/", "util/", "src/testlib/", "src/testinternal/", "src/dbus/",
         "src/3rdparty/android/", "src/3rdparty/gradle/", "src/3rdparty/wasm/", "src/3rdparty/wayland/",
         "src/3rdparty/xcb/", "src/3rdparty/sqlite/", "src/plugins/platforms/cocoa/")
@@ -68,7 +68,7 @@ def write(name, parts):
 
 
 def qt(cache):
-    """Qt хранит сведения о чужом коде в файлах qt_attribution.json рядом с самим кодом."""
+    """Qt keeps information about third-party code in qt_attribution.json files next to the code itself."""
     parts, common = [], {}
     for module in ("qtbase", "qtsvg", "qtimageformats"):
         name = f"{module}-everywhere-src-{QT}"
@@ -92,7 +92,7 @@ def qt(cache):
                 for f in files:
                     full = str((Path("/") / folder / f).resolve().relative_to("/"))
                     if full not in small:
-                        sys.exit(f"нет файла лицензии {full}")
+                        sys.exit(f"no license file {full}")
                     texts.append(small[full].decode("utf-8", "replace").strip())
                 if not texts:
                     ids = [i for i in e["LicenseId"].replace("(", " ").replace(")", " ").split() if i in common]
@@ -100,7 +100,7 @@ def qt(cache):
                 copyright_ = e.get("Copyright", "")
                 copyright_ = "\n".join(copyright_) if isinstance(copyright_, list) else copyright_
                 if not texts and "Public" not in e["License"]:
-                    print("  без текста:", e["Name"], "|", e["License"])
+                    print("  no text:", e["Name"], "|", e["License"])
                 head = f"License: {e['License']}\n{copyright_}".strip()
                 parts.append((f"{e['Name']} {e.get('Version', '')}".strip(), "\n\n".join([head, *texts])))
     write("qt-third-party.txt", parts)

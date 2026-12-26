@@ -1,4 +1,4 @@
-"""Окно программы: очередь файлов и запись."""
+"""The program's window: file queue and recording."""
 import logging
 import os
 import threading
@@ -58,8 +58,8 @@ QLabel#warn { color: #d9822b; }
 
 
 class Window(QWidget):
-    """Движок один: он занят либо файлом (job), либо живым текстом (live). Живой текст важнее.
-    Что делать дальше, всегда решает next_file."""
+    """There is one engine: it is busy either with a file (job) or with live text (live). Live text matters more.
+    What to do next is always decided by next_file."""
     gpus_found = Signal(object)
     folder_scanned = Signal(object, bool)
 
@@ -67,15 +67,15 @@ class Window(QWidget):
         super().__init__()
         self.cfg = Settings()
         self.saver = Saver(self.cfg)
-        self.gpus, self.probing = [], True   # видеокарты ещё ищутся
-        self.warm = None                     # видеокарту готовят к первой работе
-        self.job = self.item = None          # распознавание файла и его строка
-        self.stopping = ""                   # распознавание останавливают, строка перейдёт в это состояние
-        self.recorder = self.live = None     # запись и живой текст
-        self.recording = None                # строка записи, пока не решено, что с ней делать дальше
-        self.live_soon = False               # живой текст ждёт движок, другим файлам его не отдавать
-        self.draft = None                    # фраза записи, которую ещё говорят
-        self.shown = None                    # строка очереди, чей текст показан
+        self.gpus, self.probing = [], True   # GPUs are still being looked for
+        self.warm = None                     # the GPU is being prepared for its first work
+        self.job = self.item = None          # the file being transcribed and its row
+        self.stopping = ""                   # transcription is being stopped, the row will go to this state
+        self.recorder = self.live = None     # recording and live text
+        self.recording = None                # the recording's row until it is decided what to do with it next
+        self.live_soon = False               # live text is waiting for the engine, do not give it to other files
+        self.draft = None                    # the phrase of the recording still being said
+        self.shown = None                    # the queue row whose text is shown
         self.closing = False
 
         self.setWindowTitle(f"Speechbrew {paths.VERSION}")
@@ -102,7 +102,7 @@ class Window(QWidget):
         self.refresh_buttons()
         threading.Thread(target=lambda: self.gpus_found.emit(devices.find_gpus()), daemon=True).start()
 
-    # ---------- построение ----------
+    # ---------- layout ----------
 
     def _build(self):
         self.tabs = QTabWidget()
@@ -171,7 +171,7 @@ class Window(QWidget):
         row.addWidget(self.clock)
         row.addWidget(self.meter, 1)
         box.addLayout(row)
-        self.record_source = QLabel()        # что именно пишется, чтобы не записать лекцию не оттуда
+        self.record_source = QLabel()        # what exactly is recorded, so as not to record a lecture from the wrong source
         box.addWidget(self.record_source)
         self.record_status = Note()
         box.addWidget(self.record_status)
@@ -179,10 +179,10 @@ class Window(QWidget):
         box.addWidget(self.record_warning)
         return tab
 
-    # ---------- модели, видеокарты, звук ----------
+    # ---------- models, GPUs, sound ----------
 
     def changeEvent(self, event):
-        # модель могли положить в папку, пока окно было неактивно
+        # a model may have been put in the folder while the window was inactive
         if event.type() == QEvent.ActivationChange and self.isActiveWindow():
             self.settings.refresh_models()
         super().changeEvent(event)
@@ -198,7 +198,7 @@ class Window(QWidget):
         self.models_dialog.suggest()
 
     def ask_fast(self):
-        """Включили Nemotron, но он ещё не скачан."""
+        """Nemotron was turned on but is not downloaded yet."""
         dialog = self.models_dialog
         if dialog.download and dialog.download.model is models.FAST:
             return
@@ -226,11 +226,11 @@ class Window(QWidget):
         self.next_file()
 
     def prepare_gpu(self):
-        """Первая работа видеокарты с новой моделью начинается долго, поэтому делаем её заранее."""
+        """The GPU's first work with a new model starts slowly, so we do it in advance."""
         gpu = pick_gpu(self.cfg["device"], self.gpus)
         wanted = gpu is not None and self.cfg["model"] and warm_up.mark(self.cfg, gpu, self.gpus)
         if self.warm:
-            if self.warm.mark != wanted:  # выбрали другую, продолжит gpu_prepared
+            if self.warm.mark != wanted:  # another one was chosen, gpu_prepared will continue
                 self.warm.cancel()
         elif wanted and wanted not in self.cfg["prepared"] and not self.busy() and not self.closing:
             self.warm = warm_up.WarmUp(self.cfg, gpu, self.gpus, self)
@@ -271,21 +271,21 @@ class Window(QWidget):
         self.settings.lock(bool(self.recorder or self.live))
         keep_awake(self.busy())
 
-    # ---------- текст ----------
+    # ---------- text ----------
 
     def show_row(self, row):
         self.shown = row
-        if row.draft and not (row is self.item and row.segments):  # чистового текста ещё нет
+        if row.draft and not (row is self.item and row.segments):  # there is no final text yet
             self.panel.show_segments(row.draft.segments, f"{row.path.name} (draft)")
         else:
             self.panel.show_segments(row.segments, row.path.name)
             self.panel.show_draft(self.draft if row is self.recording else None)
 
     def add_segment(self, row, seg):
-        """Очередная фраза этой строки."""
+        """The next phrase of this row."""
         if self.shown is row:
-            self.panel.show_segments(row.segments, row.path.name)  # до сих пор на экране мог быть черновик
-            self.panel.append(seg)                                 # дописывает в тот же список
+            self.panel.show_segments(row.segments, row.path.name)  # the draft may have been on the screen until now
+            self.panel.append(seg)                                 # adds to the same list
         else:
             row.segments.append(seg)
 
@@ -293,10 +293,10 @@ class Window(QWidget):
         text = self.shown.transcript() if self.shown else None
         open_path(text.parent if text else paths.TRANSCRIPTS)
 
-    # ---------- очередь файлов ----------
+    # ---------- file queue ----------
 
     def add_files(self, files, start=False):
-        """Папки просматриваются в фоне: они бывают огромными."""
+        """Folders are scanned in the background: they can be huge."""
         files = [Path(f) for f in files]
         folders = [f for f in files if f.is_dir()]
         if folders:
@@ -362,17 +362,17 @@ class Window(QWidget):
         self.next_file(follow=True)
 
     def next_file(self, follow=False):
-        """Берёт в работу первую ждущую строку, если движок свободен. Звать можно в любой момент.
-        follow: показать её текст. Иначе на экране остаётся то, что читает пользователь."""
+        """Starts the first waiting row if the engine is free. Can be called at any time.
+        follow: show its text. Otherwise the screen keeps what the user is reading."""
         rows = self.queue.rows("wait")
         if rows and not self.job:
-            if self.live or self.live_soon:  # живой текст важнее, продолжит live_done
+            if self.live or self.live_soon:  # live text matters more, live_done will continue
                 self.file_status.setText("Files will be transcribed after the recording")
-            elif self.probing:  # продолжит set_gpus
+            elif self.probing:  # set_gpus will continue
                 self.file_status.setText("Checking the GPU")
-            elif self.warm:  # продолжит gpu_prepared
+            elif self.warm:  # gpu_prepared will continue
                 self.file_status.setText(PREPARING)
-            elif not self.cfg["model"]:  # продолжит models_changed
+            elif not self.cfg["model"]:  # models_changed will continue
                 self.file_status.setText("Download a model, then transcription will start")
                 self.ask_model()
             else:
@@ -416,33 +416,33 @@ class Window(QWidget):
             self.show_row(self.item)
 
     def file_done(self, segments, error):
-        if self.closing:  # всё сохраняет closeEvent
+        if self.closing:  # closeEvent saves everything
             return
         job, row, stopping = self.job, self.item, self.stopping
         self.job, self.item, self.stopping = None, None, ""
         job.wait()
         job.deleteLater()
-        if stopping == "stopped":  # Stop останавливает всю очередь, а не один файл
+        if stopping == "stopped":  # Stop stops the whole queue, not just one file
             for other in self.queue.rows("wait"):
                 other.mark("new", "Waiting")
         self.bar.setValue(0)
         watching, recording = self.shown is row, row.path.parent == paths.RECORDINGS
         try:
             state, text, message = self.file_outcome(row, segments, job.segments, error, stopping)
-        except Exception as e:  # что бы ни случилось, очередь должна идти дальше
+        except Exception as e:  # whatever happens, the queue must go on
             log.exception("could not save the transcript of %s", row.path)
             state, text, message = "error", "Not saved", f"Could not save the transcript: {e}"
         row.mark(state, text, message)
         self.file_status.setText(message)
         if watching:
-            self.show_row(row)  # чистового текста не вышло: вернётся черновик
+            self.show_row(row)  # no final text came out: the draft comes back
             self.panel.tidy()
         if recording and not self.recorder and not self.live:
-            self.record_status.setText("")  # про чистовой прогон уже написано выше
-        self.next_file(follow=watching and not recording)  # готовую запись с экрана не убираем
+            self.record_status.setText("")  # the final pass is already mentioned above
+        self.next_file(follow=watching and not recording)  # a finished recording stays on the screen
 
     def file_outcome(self, row, segments, partial, error, stopping):
-        """Сохраняет то, что получилось. Возвращает (состояние, статус строки, сообщение)."""
+        """Saves what came out. Returns (state, row status, message)."""
         name = row.path.stem
         if segments is None:
             if stopping == "wait":
@@ -467,15 +467,15 @@ class Window(QWidget):
         return "done", "Done", message
 
     def keep_partial(self, row, partial):
-        """Файл распознан не до конца. Возвращает, что стало с текстом."""
-        if row.draft:  # черновик полнее, чем недоделанный чистовик
+        """The file was not transcribed to the end. Returns what became of the text."""
+        if row.draft:  # the draft is more complete than the unfinished final text
             return "The draft text is kept"
         if files := self.saver.save_partial(partial, row.path.stem, row.path):
             row.saved = files[0]
             return f"Text so far is saved: {self.saver.told(files, row.path)}"
         return ""
 
-    # ---------- запись ----------
+    # ---------- recording ----------
 
     def toggle_record(self):
         if self.recorder:
@@ -490,12 +490,12 @@ class Window(QWidget):
     def start_record(self):
         live = self.cfg["live"] and bool(self.cfg["model"])
         if live and self.job and self.item.draft and not self.stopping:
-            self.stopping = "wait"  # чистовой прогон прошлой записи уступает живому тексту новой
+            self.stopping = "wait"  # the final pass of the previous recording gives way to the live text of the new one
             self.job.cancel()
-        if self.warm:  # запись важнее, видеокарта подготовится на ней
+        if self.warm:  # recording matters more, the GPU will get prepared on it
             self.warm.cancel()
         self.live_soon = live
-        after_file = live and self.job and not self.stopping  # файл доделывается, живой текст начнётся следом
+        after_file = live and self.job and not self.stopping  # the file is finished first, live text starts right after it
         path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M.wav"))
         row = self.recording = Row(path, "record", "Recording")
         self.queue.put_before(("run", "wait") if live and not after_file else ("wait",), row)
@@ -519,16 +519,16 @@ class Window(QWidget):
         self.refresh_buttons()
 
     def record_level(self, peak):
-        self.meter.setValue(int(min(1, peak ** 0.5) * 100))  # корень, чтобы была видна и тихая речь
+        self.meter.setValue(int(min(1, peak ** 0.5) * 100))  # square root, so that quiet speech is visible too
 
     def record_time(self, sec):
         self.clock.setText(export.clock(sec))
 
     def start_live(self):
-        """Ждёт, пока появится файл записи, найдутся видеокарты и освободится движок."""
+        """Waits until the recording file appears, the GPUs are found and the engine is free."""
         if not self.live_soon:
             return
-        if self.probing:  # без видеокарты весь текст считал бы процессор
+        if self.probing:  # without a GPU the CPU would do all the text
             self.record_status.setText("Recording. Checking the GPU")
         if self.job or self.probing or self.warm or not self.recording.path.exists():
             QTimer.singleShot(200, self.start_live)
@@ -559,7 +559,7 @@ class Window(QWidget):
             self.record_status.setText(f"Finishing the last {int(sec)} s")
 
     def record_done(self, error):
-        if self.closing:  # всё сохраняет closeEvent
+        if self.closing:  # closeEvent saves everything
             return
         self.recorder.wait()
         self.recorder.deleteLater()
@@ -567,7 +567,7 @@ class Window(QWidget):
         self.live_soon = False
         self.rec.setEnabled(True)
         self.meter.setValue(0)
-        self.check_sound()  # предупреждения этой записи больше не нужны
+        self.check_sound()  # warnings of this recording are no longer needed
         if error:
             self.record_warning.setText(f"Recording failed: {error}")
         path = self.recording.path
@@ -585,7 +585,7 @@ class Window(QWidget):
             self.recording_ready(follow=True)
 
     def live_done(self, segments, error):
-        if self.closing:  # всё сохраняет closeEvent
+        if self.closing:  # closeEvent saves everything
             return
         self.live.wait()
         self.live.deleteLater()
@@ -595,7 +595,7 @@ class Window(QWidget):
         row, redo = self.recording, self.cfg["redo"]
         if self.shown is row:
             self.panel.tidy()
-        if self.recorder:  # движок упал посреди записи, сама запись продолжается
+        if self.recorder:  # the engine crashed during recording, the recording itself goes on
             self.record_warning.setText(f"Live text stopped: {error} Recording continues and will be transcribed at the end.")
             self.refresh_buttons()
         elif segments is None or error:
@@ -619,7 +619,7 @@ class Window(QWidget):
             self.recording_over("Done", f"Saved: {self.saver.told(files)}")
 
     def recording_ready(self, message="Recording saved and added to the queue", follow=False):
-        """Готового текста у записи ещё нет: распознаём её целиком, как обычный файл."""
+        """The recording has no finished text yet: transcribe it as a whole, like a regular file."""
         row, self.recording = self.recording, None
         if row.path.exists():
             row.segments = []
@@ -627,19 +627,19 @@ class Window(QWidget):
             self.record_status.setText(message)
             if self.shown is row:
                 self.show_row(row)
-        else:  # ничего не записалось
+        else:  # nothing was recorded
             self.remove_row(row)
             self.record_status.setText("")
         self.next_file(follow)
 
     def recording_over(self, text, message):
-        """Живой текст и есть окончательный."""
+        """The live text is the final one."""
         row, self.recording = self.recording, None
         row.mark("done", text, message)
         self.record_status.setText(message)
         self.next_file()
 
-    # ---------- окно ----------
+    # ---------- window ----------
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -674,7 +674,7 @@ class Window(QWidget):
         if self.job and not self.item.draft:
             self.saver.save_partial(self.job.segments, self.item.path.stem, self.item.path)
         for row in self.queue.rows("run", "wait", "stopped", "new", "error", "done"):
-            if row.draft and not row.draft.files:  # черновик не удалось сохранить сразу
+            if row.draft and not row.draft.files:  # the draft could not be saved right away
                 self.saver.save_partial(row.draft.segments, row.path.stem)
         keep_awake(False)
         event.accept()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Собирает маленький ffmpeg только из собственного кода FFmpeg и zlib.
-# Лицензия результата: LGPL 2.1 или новее (без --enable-gpl и сторонних библиотек).
-#   build_ffmpeg.sh <папка с ffmpeg-X и zlib-X> <куда положить> <префикс компилятора> <компилятор> <потоков>
+# Builds a small ffmpeg from FFmpeg's own code and zlib only.
+# License of the result: LGPL 2.1 or later (no --enable-gpl and no third-party libraries).
+#   build_ffmpeg.sh <folder with ffmpeg-X and zlib-X> <where to put it> <compiler prefix> <compiler> <threads>
 set -euo pipefail
 src="$1" out="$2" cross="$3" cc="$4" jobs="$5"
 cd "$src"/zlib-*/
@@ -22,6 +22,6 @@ case "$cc" in
   *) exe=; options+=(--enable-pthreads) ;;
 esac
 [ -f ffbuild/config.mak ] || ./configure "${options[@]}" || { tail -30 ffbuild/config.log; exit 1; }
-grep -E '^(CONFIG_GPL|CONFIG_NONFREE|CONFIG_VERSION3)=yes' ffbuild/config.mak && { echo "Не LGPL 2.1"; exit 1; }
+grep -E '^(CONFIG_GPL|CONFIG_NONFREE|CONFIG_VERSION3)=yes' ffbuild/config.mak && { echo "Not LGPL 2.1"; exit 1; }
 make -j"$jobs" "ffmpeg$exe" 2>&1 | grep -vE '^(CC|X86ASM|AR|LD|STRIP|GEN|HOSTCC|HOSTLD|BIN2C|SED|MINIFY|GZIP|printf)\s' | tail -20
 cp "ffmpeg$exe" "$out/"

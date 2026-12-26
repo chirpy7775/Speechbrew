@@ -1,4 +1,4 @@
-"""Все пути считаются от папки программы, чтобы её можно было переносить целиком."""
+"""All paths are relative to the program's folder, so that it can be moved as a whole."""
 import os
 import sys
 import time
@@ -18,7 +18,7 @@ RECORDINGS = ROOT / "recordings"
 
 WHISPER_CLI = ENGINE / f"whisper-cli{_EXE}"
 WHISPER_SERVER = ENGINE / f"whisper-server{_EXE}"
-NEMO = ENGINE / "nemo" / f"nemo-speech{_EXE}"  # отдельно: у него свои ggml*.dll
+NEMO = ENGINE / "nemo" / f"nemo-speech{_EXE}"  # separate: it has its own ggml*.dll
 FFMPEG = ENGINE / f"ffmpeg{_EXE}"
 VAD_MODEL = MODELS / "ggml-silero-v6.2.0.bin"
 
@@ -26,7 +26,7 @@ VAD_MODEL = MODELS / "ggml-silero-v6.2.0.bin"
 def prepare():
     for d in (MODELS, DATA, TMP, TRANSCRIPTS, RECORDINGS):
         d.mkdir(parents=True, exist_ok=True)
-    for f in TMP.iterdir():  # хвосты после сбоя; свежие может использовать второе окно
+    for f in TMP.iterdir():  # leftovers after a crash; recent ones may be in use by a second window
         try:
             if time.time() - f.stat().st_mtime > 86400:
                 f.unlink()
@@ -35,14 +35,14 @@ def prepare():
 
 
 def rel(path):
-    """Путь относительно ROOT. Движок запускается с cwd=ROOT и видит только
-    латинские относительные пути, поэтому кириллица в пути к папке не мешает."""
+    """Path relative to ROOT. The engine runs with cwd=ROOT and only sees
+    relative Latin paths, so non-Latin letters in the path to the folder do no harm."""
     return Path(path).relative_to(ROOT).as_posix()
 
 
 def unique(path, suffixes=None):
-    """Свободное имя: 'лекция.txt' -> 'лекция (2).txt', старое не затирается.
-    suffixes: имя должно быть свободно сразу для всех расширений, чтобы TXT и SRT назывались одинаково."""
+    """A free name: 'lecture.txt' -> 'lecture (2).txt', the old one is not overwritten.
+    suffixes: the name must be free for all extensions at once, so that TXT and SRT have the same name."""
     path = Path(path)
     stem, n = path.stem, 2
     while any(path.with_name(stem + e).exists() for e in suffixes or [path.suffix]):

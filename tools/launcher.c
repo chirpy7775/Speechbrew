@@ -1,5 +1,5 @@
-/* Speechbrew.exe: запускает runtime\python\pythonw.exe -E -s app\main.py <аргументы>.
-   Пути считаются от самого exe, поэтому папку можно переносить. */
+/* Speechbrew.exe: starts runtime\python\pythonw.exe -E -s app\main.py <arguments>.
+   Paths are relative to the exe itself, so the folder can be moved. */
 #include <windows.h>
 #include <shellapi.h>
 #include <wchar.h>

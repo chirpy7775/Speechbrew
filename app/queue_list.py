@@ -1,4 +1,4 @@
-"""Список очереди: файлы и записи, их состояние и меню."""
+"""The queue list: files and recordings, their state and menu."""
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -8,11 +8,11 @@ from widgets import open_path, show_in_folder
 
 
 class Row(QTreeWidgetItem):
-    """Строка очереди. Состояния:
-    new - добавлена и ждёт Start; wait - пойдёт в работу сама, как только освободится движок;
-    record - ещё записывается; run - распознаётся; stopped, done, error - закончена."""
+    """A queue row. States:
+    new - added and waiting for Start; wait - will start by itself as soon as the engine is free;
+    record - still being recorded; run - being transcribed; stopped, done, error - finished."""
 
-    __eq__, __hash__ = object.__eq__, object.__hash__  # Qt определяет только «меньше», для сортировки
+    __eq__, __hash__ = object.__eq__, object.__hash__  # Qt only defines "less than", for sorting
 
     def __init__(self, path, state, text="Waiting"):
         path = Path(path)
@@ -21,7 +21,7 @@ class Row(QTreeWidgetItem):
         self.path = path
         self.segments = []
         self.draft = None   # saving.Draft
-        self.saved = None   # файл с готовым текстом
+        self.saved = None   # the file with the finished text
         self.mark(state, text)
 
     def mark(self, state, text, hint=""):
@@ -30,7 +30,7 @@ class Row(QTreeWidgetItem):
         self.setToolTip(1, hint)
 
     def transcript(self):
-        """Файл с текстом: готовый или, пока идёт чистовой прогон, черновик."""
+        """The text file: the finished one or, while the final pass is running, the draft."""
         files = ([self.saved] if self.saved else []) + list(self.draft.files if self.draft else [])
         return next((f for f in files if f.is_file()), None)
 
@@ -57,7 +57,7 @@ class QueueList(QTreeWidget):
         return [row for row in every if row.state in states]
 
     def put_before(self, states, row):
-        """Ставит строку перед первой из строк в этих состояниях, а если таких нет, в конец."""
+        """Puts the row before the first row in one of these states, or at the end if there are none."""
         later = self.rows(*states)
         self.insertTopLevelItem(self.indexOfTopLevelItem(later[0]) if later else self.topLevelItemCount(), row)
 

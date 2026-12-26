@@ -1,16 +1,16 @@
-"""Звук в том виде, в каком его ждёт Whisper: WAV 16 кГц, моно, 16 бит."""
+"""Audio the way Whisper expects it: WAV, 16 kHz, mono, 16 bit."""
 import os
 import struct
 
 import numpy as np
 
 RATE = 16000
-HEADER = 44  # байт до самого звука
+HEADER = 44  # bytes before the audio itself
 
 
 class WavFile:
-    """WAV, который остаётся читаемым, даже если программу убили посреди записи.
-    Раз в SYNC секунд звук уходит на сам диск: при отключении света пропадёт только хвост."""
+    """A WAV that stays readable even if the program is killed in the middle of a recording.
+    Every SYNC seconds the audio is flushed to the disk itself: a power cut only loses the tail."""
     SYNC = 10
 
     def __init__(self, path):
@@ -41,7 +41,7 @@ class WavFile:
             self.f.flush()
 
     def close(self):
-        """Не бросает ошибок: на полном диске надо сохранить то, что уже записано."""
+        """Raises no errors: on a full disk, what is already written must be kept."""
         try:
             self.f.close()
         except OSError:
@@ -58,7 +58,7 @@ class WavFile:
 
 
 def gain_for(peak):
-    """Во сколько раз усилить тихую запись, чтобы поиск речи её не пропустил."""
+    """How many times to amplify a quiet recording so that speech detection does not miss it."""
     return min(10.0, max(1.0, 16000 / max(1, peak)))
 
 

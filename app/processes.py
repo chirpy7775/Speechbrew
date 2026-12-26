@@ -1,4 +1,4 @@
-"""Запуск движка: без окна консоли, с пониженным приоритетом, завершается вместе с программой."""
+"""Starts the engine: no console window, lower priority, exits together with the program."""
 import os
 import subprocess
 from pathlib import Path
@@ -9,7 +9,7 @@ _job = None
 
 
 def _bind_to_us(proc):
-    """Windows: если программу убьют, движок завершится вместе с ней."""
+    """Windows: if the program is killed, the engine exits with it."""
     global _job
     import ctypes
     from ctypes import wintypes as w
@@ -33,7 +33,7 @@ def _bind_to_us(proc):
 def spawn(args, **kw):
     kw.setdefault("stdin", subprocess.DEVNULL)
     if paths.WINDOWS:
-        # пониженный приоритет, чтобы компьютер не тормозил
+        # lower priority, so that the computer does not slow down
         kw["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
     proc = subprocess.Popen([str(a) for a in args], cwd=str(paths.ROOT), **kw)
     if paths.WINDOWS:
@@ -55,7 +55,7 @@ def physical_cores():
         import ctypes
         query = ctypes.windll.kernel32.GetLogicalProcessorInformationEx
         size = ctypes.c_ulong(0)
-        query(0, None, ctypes.byref(size))  # 0 = RelationProcessorCore, одна запись на ядро
+        query(0, None, ctypes.byref(size))  # 0 = RelationProcessorCore, one record per core
         buf = ctypes.create_string_buffer(size.value)
         if not query(0, buf, ctypes.byref(size)):
             return 0

@@ -1,4 +1,4 @@
-"""Общее для распознавания файлов и живого текста: параметры whisper.cpp и разбор его ошибок."""
+"""Shared by file and live transcription: whisper.cpp options and parsing of its errors."""
 import logging
 import re
 import time
@@ -7,8 +7,8 @@ import paths
 from processes import auto_threads
 
 log = logging.getLogger("engine")
-CUE = 80  # знаков во фразе: больше не помещается в один субтитр
-# Титры, которые Whisper выдумывает на тишине и музыке.
+CUE = 80  # characters per phrase: a single subtitle holds no more
+# Credits that Whisper makes up on silence and music.
 CREDITS = re.compile(r"dimatorzok|^\W*(редактор субтитров|субтитры (сделал|создавал|подогнал|делал))", re.I)
 
 
@@ -17,7 +17,7 @@ class Failure(Exception):
 
 
 class BadModel(Failure):
-    """Модели нет или её файл испорчен. Видеокарта ни при чём, повторять на процессоре незачем."""
+    """The model is missing or its file is damaged. The GPU is not to blame, so there is no point in retrying on the CPU."""
 
 
 class Cancelled(Exception):
@@ -29,7 +29,7 @@ def is_credits(text):
 
 
 def pick_gpu(device, gpus):
-    """Номер видеокарты или None, если считать на процессоре."""
+    """GPU number, or None to run on the CPU."""
     if device == "cpu" or not gpus:
         return None
     if device.startswith("gpu:") and any(g["index"] == int(device[4:]) for g in gpus):
@@ -42,7 +42,7 @@ def gpu_name(gpu, gpus):
 
 
 class Stages:
-    """Сколько занял каждый этап. Для журнала: по нему видно, где программа долго думала."""
+    """How long each stage took. For the log: it shows where the program spent a long time."""
 
     def __init__(self):
         self.began, self.name, self.spent = time.monotonic(), "", []
@@ -59,15 +59,15 @@ class Stages:
 
 
 def common_args(cfg, gpu):
-    """Параметры, одинаковые для whisper-cli и whisper-server."""
+    """Options shared by whisper-cli and whisper-server."""
     model = paths.MODELS / cfg["model"]
     if not cfg["model"] or not model.exists():
         raise BadModel("Model not found. Open Models and download one.")
-    beam = "5" if cfg["accurate"] else "1"  # сколько вариантов каждой фразы сравнивать
+    beam = "5" if cfg["accurate"] else "1"  # how many variants of each phrase to compare
     args = ["-m", paths.rel(model), "-l", cfg["language"], "-t", cfg["threads"] or auto_threads(),
             "-bs", beam, "-bo", beam,
-            "-mc", "0",             # не оглядываться на прошлый текст: иначе фразы зацикливаются
-            "-ml", CUE, "-sow"]     # короткие фразы, перенос только между словами
+            "-mc", "0",             # do not look back at earlier text: otherwise phrases start looping
+            "-ml", CUE, "-sow"]     # short phrases, broken only between words
     args += ["-ng"] if gpu is None else ["-dev", gpu]
     if cfg["skip_silence"] and paths.VAD_MODEL.exists():
         args += ["--vad", "-vm", paths.rel(paths.VAD_MODEL)]
@@ -75,7 +75,7 @@ def common_args(cfg, gpu):
 
 
 def explain(code, lines, gpu):
-    """Ошибка для пользователя по выводу упавшего движка. Сам вывод остаётся в журнале."""
+    """An error for the user, based on the output of the crashed engine. The output itself stays in the log."""
     tail = "\n".join(lines[-40:])
     log.error("whisper stopped with code %s on %s\n%s", code, "the CPU" if gpu is None else f"GPU {gpu}", tail)
     text = tail.lower()
@@ -90,7 +90,7 @@ def explain(code, lines, gpu):
 
 
 def gpu_then_cpu(work, gpu, on_switch):
-    """Если видеокарта подвела, повторяет работу на процессоре."""
+    """If the GPU fails, repeats the work on the CPU."""
     try:
         return work(gpu)
     except BadModel:

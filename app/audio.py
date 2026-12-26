@@ -1,4 +1,4 @@
-"""Запись микрофона и звука компьютера в WAV 16 кГц моно."""
+"""Records the microphone and computer sound to 16 kHz mono WAV."""
 import errno
 import os
 import queue
@@ -11,12 +11,12 @@ from PySide6.QtCore import QThread, Signal
 
 from wav import RATE, WavFile
 
-BLOCK = 1600                 # 0,1 с
-BUFFER = 2                   # с звука хранит система, если нам не дали вовремя его забрать
-STALL = 5                    # с без ответа от устройства: считаем его отключённым
-MAX_AHEAD = RATE * 3         # столько один источник может обгонять другой
-SILENT_PEAK = 0.0003         # тише этого живой микрофон не бывает, у него есть свой шум
-SILENT_AFTER = 10            # с тишины до предупреждения
+BLOCK = 1600                 # 0.1 s
+BUFFER = 2                   # s of audio the system keeps if we were not given a chance to take it in time
+STALL = 5                    # s without a response from the device: treat it as disconnected
+MAX_AHEAD = RATE * 3         # how far one source may run ahead of the other
+SILENT_PEAK = 0.0003         # a live microphone is never quieter than this, it has its own noise
+SILENT_AFTER = 10            # s of silence before the warning
 LOW_DISK = 300_000_000
 
 _sc = None
@@ -25,15 +25,15 @@ _ready = threading.Event()
 
 
 def _host():
-    """soundcard включает в своём потоке COM в режиме, несовместимом с окнами Qt
-    (ломается перетаскивание файлов). Поэтому он живёт в отдельном вечном потоке."""
+    """soundcard initializes COM in its thread in a mode incompatible with Qt windows
+    (dragging files breaks). So it lives in a separate thread that never ends."""
     global _sc, _error
     try:
         import warnings
         import soundcard
         warnings.filterwarnings("ignore", category=soundcard.SoundcardRuntimeWarning)
         _sc = soundcard
-    except Exception as e:  # нет звуковой системы: остальная программа должна работать
+    except Exception as e:  # no sound system: the rest of the program must still work
         _error = str(e) or type(e).__name__
     _ready.set()
     threading.Event().wait()
@@ -50,7 +50,7 @@ def library():
 
 
 def _in_thread(fn):
-    """Вызов вне потока окна: в нём COM настроен иначе."""
+    """A call outside the window's thread, where COM is set up differently."""
     box = queue.Queue()
 
     def work():
@@ -69,7 +69,7 @@ def _in_thread(fn):
 
 
 def list_devices():
-    """(микрофоны, колонки) списками [(id, имя)]."""
+    """(microphones, speakers) as lists of [(id, name)]."""
     def work():
         sc = library()
         return ([(str(m.id), m.name) for m in sc.all_microphones()],
@@ -85,7 +85,7 @@ def _default(find, what):
 
 
 def _find(kind, wanted):
-    """Устройство, с которого сейчас надо писать. Если выбранное отключили, берём основное."""
+    """The device to record from right now. If the chosen one is disconnected, the default one is used."""
     sc = library()
     if kind == "mic":
         mics = sc.all_microphones()
@@ -94,7 +94,7 @@ def _find(kind, wanted):
     speaker = next((s for s in sc.all_speakers() if str(s.id) == wanted), None) or \
         _default(sc.default_speaker, "audio output (speakers or headphones)")
     loops = [m for m in sc.all_microphones(include_loopback=True) if m.isloopback]
-    # Linux: id монитора = id колонок + ".monitor"; Windows: id совпадает
+    # Linux: monitor id = speaker id + ".monitor"; Windows: the ids are the same
     for m in loops:
         if str(m.id) in (str(speaker.id), f"{speaker.id}.monitor"):
             return m
@@ -102,22 +102,22 @@ def _find(kind, wanted):
 
 
 class _Capture:
-    """Чтение устройства без вставок тишины внутрь речи.
+    """Reads a device without inserting silence inside speech.
 
-    Пока на компьютере ничего не играет, Windows не присылает звук вообще, и паузу надо дополнять
-    самим. soundcard делает это сразу и рвёт речь, когда программе не дали процессор или само
-    устройство замерло посреди слова (так бывает через удалённый рабочий стол: оно продолжит с того же
-    места). Здесь тишина добавляется, только когда звука нет давно, и ровно столько, сколько его нет."""
-    IDLE = 1.5       # с без звука, после которых это тишина, а не заминка
-    MARGIN = 0.03    # с: столько звука может быть ещё в пути
+    While nothing is playing on the computer, Windows sends no audio at all, and we have to fill the pause
+    ourselves. soundcard does it at once and tears speech apart when the program did not get the CPU or the
+    device itself froze in the middle of a word (this happens over remote desktop: it continues from the same
+    place). Here silence is added only when there has been no audio for a while, and exactly as much as is missing."""
+    IDLE = 1.5       # s without audio after which it is silence and not a hiccup
+    MARGIN = 0.03    # s: this much audio may still be on its way
 
     def __init__(self, rec):
         self.rec = rec
-        self.fresh = time.perf_counter()    # когда приходил звук
-        self.filled = 0                     # сколько отсчётов тишины добавлено с тех пор
+        self.fresh = time.perf_counter()    # when audio last came
+        self.filled = 0                     # how many samples of silence have been added since then
 
     def read(self):
-        if not hasattr(self.rec, "_capture_available_frames"):  # Linux: PulseAudio сам шлёт тишину
+        if not hasattr(self.rec, "_capture_available_frames"):  # Linux: PulseAudio sends silence itself
             return self.rec.record(BLOCK)
         parts = []
         while len(parts) < 200 and self.rec._capture_available_frames():
@@ -166,7 +166,7 @@ class _Source(threading.Thread):
                     self.opened = True
                     while not self.stop_event.is_set() and not self.reopen.is_set():
                         self._read(capture)
-            except Exception as e:  # устройство отключили: ждём и пробуем снова
+            except Exception as e:  # the device was disconnected: wait and try again
                 self.error = str(e) or type(e).__name__
             self.opened = False
             if self.error:
@@ -185,16 +185,16 @@ class _Source(threading.Thread):
             self.heard = self.last
 
     def follow(self):
-        """Подключили наушники или сменили устройство: переходим на него вслед за системой."""
+        """Headphones were plugged in or the device was changed: follow the system to the new one."""
         if self.opened:
             try:
                 if str(_find(self.kind, self.wanted).id) != self.device_id:
                     self.reopen.set()
             except Exception:
-                pass  # список устройств как раз меняется, проверим через секунду
+                pass  # the device list is changing right now, check again in a second
 
     def take(self, n):
-        """n отсчётов; если источник отстал или отвалился, недостающее дополняется тишиной."""
+        """n samples; if the source fell behind or dropped out, the missing part is filled with silence."""
         with self.lock:
             data = np.concatenate(self.chunks) if self.chunks else np.zeros(0, np.float32)
             out, rest = data[:n], data[n:]
@@ -212,7 +212,7 @@ class Recorder(QThread):
     level = Signal(float)      # 0..1
     elapsed = Signal(float)
     warning = Signal(str)
-    done = Signal(str)         # "" = успех, иначе ошибка
+    done = Signal(str)         # "" = success, otherwise an error
 
     NAMES = {"mic": "microphone", "desktop": "computer audio"}
 
@@ -238,7 +238,7 @@ class Recorder(QThread):
             self._wait_for_first()
             threading.Thread(target=self._watch, daemon=True).start()
             self._mix(wav)
-        except Exception as e:  # что бы ни случилось, окно должно узнать об этом
+        except Exception as e:  # whatever happens, the window must learn about it
             error = explain(e)
         finally:
             self._stop.set()
@@ -246,7 +246,7 @@ class Recorder(QThread):
         self.done.emit(error)
 
     def _wait_for_first(self):
-        """Пишем, как только открылся первый источник. Второй присоединится, когда будет готов."""
+        """Starts writing as soon as the first source opens. The second one joins when it is ready."""
         deadline = time.monotonic() + 20
         while not self._stop.is_set() and not any(s.opened for s in self.sources):
             if all(s.error for s in self.sources) or time.monotonic() > deadline:
@@ -264,12 +264,12 @@ class Recorder(QThread):
             stopping = self._stop.wait(0.1)
             ready = [s.available for s in self.sources if s.alive()]
             if ready:
-                # Берём столько, сколько успели прислать все. Опоздавший звук ждём:
-                # вставленная вместо него тишина порвала бы слова.
+                # Take as much as all of them have managed to send. Late audio is waited for:
+                # silence inserted in its place would tear words apart.
                 n = min(ready)
-                if max(ready) - n > MAX_AHEAD:  # кто-то совсем отстал: дополняем его, а не режем другого
+                if max(ready) - n > MAX_AHEAD:  # one is far behind: pad it instead of cutting the other
                     n = max(ready) - RATE // 5
-            else:  # всё отключилось: пишем тишину, чтобы время в записи не съехало
+            else:  # everything is disconnected: write silence so that the time in the recording does not shift
                 n = int((time.monotonic() - begin) * RATE) - written
             if n > 0:
                 mixed = sum(s.take(n) for s in self.sources)

@@ -2,10 +2,10 @@ import random
 import re
 import unittest
 
-import common  # noqa: F401  путь к app
+import common  # noqa: F401  path to app
 import export
 
-PIECES = [  # так режет движок: по 80 знаков, с обрывками в конце фраз
+PIECES = [  # this is how the engine cuts: 80 characters each, with scraps at the ends of phrases
     (0.0, 5.0, "Эта работа была начата в тысяча девятьсот двенадцатом году, то есть она возникла"),
     (5.0, 6.0, "уже задолго до"),
     (6.0, 10.5, "войны, и поэтому многое в ней сегодня выглядит иначе, чем тогда. С одной стороны,"),
@@ -22,7 +22,7 @@ class Subtitles(unittest.TestCase):
         cues = export.cues(PIECES)
         texts = [t for _, _, t in cues]
         self.assertEqual(" ".join(texts), " ".join(t for _, _, t in PIECES))
-        self.assertEqual(texts[-2:], ["Да.", "Начнём с первой главы."])  # паузы не склеиваются
+        self.assertEqual(texts[-2:], ["Да.", "Начнём с первой главы."])  # pauses are not glued together
         for a, b, text in cues:
             self.assertLessEqual(len(text), export.CUE_MAX)
             self.assertLessEqual(b - a, export.CUE_SECONDS + .5)
@@ -47,7 +47,7 @@ class Subtitles(unittest.TestCase):
     def test_long_word_and_empty(self):
         self.assertEqual(export.cues([]), [])
         self.assertEqual(export.srt([]), "")
-        self.assertEqual(len(export.cues([(0, 30, "字" * 300)])), 1)  # язык без пробелов не ломает деление
+        self.assertEqual(len(export.cues([(0, 30, "字" * 300)])), 1)  # a language without spaces does not break the splitting
 
 
 if __name__ == "__main__":

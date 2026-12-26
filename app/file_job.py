@@ -1,4 +1,4 @@
-"""Распознавание готового файла: ffmpeg достаёт звук, whisper-cli превращает его в текст."""
+"""Transcribes a finished file: ffmpeg extracts the audio, whisper-cli turns it into text."""
 import logging
 import re
 import shutil
@@ -21,8 +21,8 @@ SEGMENT = re.compile(r"^\[(\d+):(\d+):(\d+)\.(\d+) --> (\d+):(\d+):(\d+)\.(\d+)\
 
 
 def mix_args(info):
-    """OBS пишет микрофон и звук компьютера отдельными дорожками, их надо сложить.
-    Дорожки на разных языках (дубляж фильма) не складываем: ffmpeg возьмёт основную."""
+    """OBS writes the microphone and computer sound as separate tracks, they have to be mixed.
+    Tracks in different languages (a dubbed film) are not mixed: ffmpeg takes the main one."""
     tracks = AUDIO_TRACK.findall(info)
     if len(tracks) < 2 or len(set(tracks) - {"", "und"}) > 1:
         return []
@@ -32,7 +32,7 @@ def mix_args(info):
 
 
 def check_space(info, folder):
-    """Извлечённый звук занимает 115 МБ в час. Лучше сказать заранее, чем упасть на середине."""
+    """Extracted audio takes 115 MB per hour. Better to say so in advance than to fail halfway."""
     if m := DURATION.search(info):
         need = (int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3])) * RATE * 2 + 50_000_000
         free = shutil.disk_usage(folder).free
@@ -44,8 +44,8 @@ class FileJob(QThread):
     segment = Signal(object)
     progress = Signal(float)
     status = Signal(str)
-    restarted = Signal()          # начали заново на процессоре, прежние сегменты не нужны
-    done = Signal(object, str)    # сегменты, ошибка ("" = успех, None-сегменты = отмена)
+    restarted = Signal()          # started over on the CPU, the previous segments are not needed
+    done = Signal(object, str)    # segments, error ("" = success, None segments = cancelled)
 
     def __init__(self, source, cfg, gpus, parent=None):
         super().__init__(parent)
@@ -53,7 +53,7 @@ class FileJob(QThread):
         self._cancelled = False
         self._proc = None
         self.stages = Stages()
-        self.segments = []  # доступно и после отмены, чтобы сохранить уже распознанное
+        self.segments = []  # available after cancelling too, to save what is already transcribed
 
     def cancel(self):
         self._cancelled = True
@@ -63,12 +63,12 @@ class FileJob(QThread):
         if self._cancelled:
             raise Cancelled
         self._proc = spawn(args, **kw)
-        if self._cancelled:  # отмена пришла между проверкой и запуском
+        if self._cancelled:  # cancelled between the check and the start
             kill(self._proc)
         return self._proc
 
     def _stage(self, name, note=""):
-        self.stages.enter(note or name)  # note - как назвать этап в журнале
+        self.stages.enter(note or name)  # note - what to call the stage in the log
         self.status.emit(name)
 
     def run(self):
@@ -81,7 +81,7 @@ class FileJob(QThread):
             self.done.emit(result, "")
         except Cancelled:
             self.done.emit(None, "")
-        except Exception as e:  # иначе окно навсегда останется в состоянии «идёт»
+        except Exception as e:  # otherwise the window would show it as running forever
             log.exception("could not transcribe %s", self.source)
             self.done.emit([], str(e) or type(e).__name__)
         finally:
@@ -127,7 +127,7 @@ class FileJob(QThread):
                 line = raw.decode("utf-8", "replace").rstrip()
                 if m := re.search(r"progress =\s*(\d+)%", line):
                     self.progress.emit(int(m[1]) / 100)
-                elif ": processing '" in line:  # модель загружена
+                elif ": processing '" in line:  # the model is loaded
                     self._stage(*(("Finding speech",) if "--vad" in p.args else ("Transcribing", "First text")))
                 elif "Reduced audio" in line:
                     self._stage("Transcribing", "First text")

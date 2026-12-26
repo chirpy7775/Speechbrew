@@ -1,5 +1,5 @@
-# Собирает Speechbrew на Windows-машине GitHub и проверяет готовый архив.
-# Запуск вручную только собирает и проверяет, метка v* ещё и выкладывает релиз.
+# Builds Speechbrew on a GitHub Windows machine and checks the finished archive.
+# A manual run only builds and checks, a v* tag also publishes the release.
 name: Release
 on:
   workflow_dispatch:
