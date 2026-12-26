@@ -1032,6 +1032,24 @@ class Pure(unittest.TestCase):
         self.assertEqual([t for _, _, t in job._clean("", np.zeros(160000, np.int16), 0)],
                          ["Усами сидел снаружи", "и курил трубку.", "Да."])
 
+    def test_listens_again_when_there_is_too_little_text(self):
+        def clean(seconds, *answers):
+            job, asked, left = live_job.LiveJob(HOME / "x.wav", {}, []), [], list(answers)
+
+            def ask(url, pcm, audio_ctx, **fields):
+                asked.append(audio_ctx)
+                text = left.pop(0)
+                return {"segments": [{"start": 0, "end": seconds, "text": text}] if text else []}
+            job._ask = ask
+            return "".join(t for _, _, t in job._clean("", np.zeros(int(seconds * 16000), np.int16), 0)), asked
+        phrase = "Отдельные умы уже задолго до революции ясно видели ошибочность этих начал."
+        self.assertEqual(clean(10, phrase), (phrase, [1024]))
+        self.assertEqual(clean(10, "Субтитры сделал DimaTorzok", phrase), (phrase, [1024, 0]))
+        self.assertEqual(clean(10, "Духовных начал", phrase), (phrase, [1024, 0]))
+        self.assertEqual(clean(20, "Духовных начал", "Да"), ("Духовных начал", [1152, 0]))
+        self.assertEqual(clean(3, "Да"), ("Да", [1024]))
+        self.assertEqual(clean(20, ""), ("", [1152]))  # no speech at all
+
     def test_slow_computer_goes_without_drafts(self):
         slow, live_job.SLOW = live_job.SLOW, .05
         try:

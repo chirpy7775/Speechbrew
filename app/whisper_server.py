@@ -20,6 +20,7 @@ from processes import spawn
 from wav import RATE, gain_for
 
 log = logging.getLogger("engine")
+FEW = 5  # letters per second, people say 10-15. The first 3 s do not count: there may be pauses
 
 
 def window(pcm, least):
@@ -90,8 +91,22 @@ class WhisperServer:
             time.sleep(0.2)
 
     def _clean(self, url, pcm, offset, **fields):
+        """Once in a while Whisper writes a couple of words or made-up credits instead of a long phrase. With another
+        window it usually hears the phrase, so when there is too little text it listens again, and the longer text wins."""
         length = max(len(pcm) / RATE, 1.25)
-        answer = self._ask(url, pcm, audio_ctx=window(pcm, 1024), response_format="verbose_json", **fields)
+        best, most = [], -1
+        for size in (window(pcm, 1024), 0):  # 0 is the full 30 s: slower, and on the first try no better
+            answer = self._ask(url, pcm, audio_ctx=size, response_format="verbose_json", **fields)
+            found = list(self._phrases(answer, length, offset))
+            letters = sum(len(text) for _, _, text in found)
+            if letters > most:
+                best, most = found, letters
+            if not answer.get("segments") or letters >= FEW * (length - 3):
+                break
+        return best
+
+    @staticmethod
+    def _phrases(answer, length, offset):
         said = ""
         for s in answer.get("segments", []):
             text, start, end = s["text"].strip(), min(s["start"], length), min(s["end"], length)
