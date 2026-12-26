@@ -78,6 +78,7 @@ class Window(QWidget):
         self.live_soon = False               # live text is waiting for the engine, do not give it to other files
         self.draft = None                    # the phrase of the recording still being said
         self.shown = None                    # the queue row whose text is shown
+        self.dismissed = False               # the user deselected it, so the next file does not open its text by itself
         self.closing = False
 
         self.setWindowTitle(f"Speechbrew {paths.VERSION}")
@@ -280,8 +281,10 @@ class Window(QWidget):
     # ---------- text ----------
 
     def show_row(self, row):
-        self.shown = row
-        if row.draft and not (row is self.item and row.segments):  # there is no final text yet
+        self.shown, self.dismissed = row, row is None
+        if row is None:
+            self.panel.clear()
+        elif row.draft and not (row is self.item and row.segments):  # there is no final text yet
             self.panel.show_segments(row.draft.segments, f"{row.path.name} (draft)")
         else:
             self.panel.show_segments(row.segments, row.path.name)
@@ -349,9 +352,6 @@ class Window(QWidget):
         self.refresh_buttons()
 
     def remove_row(self, row):
-        if self.shown is row:
-            self.shown = None
-            self.panel.clear()
         self.queue.drop(row)
 
     def toggle_queue(self):
@@ -365,6 +365,7 @@ class Window(QWidget):
     def transcribe(self, rows):
         for row in rows:
             row.mark("wait", "Waiting")
+        self.dismissed = False
         self.next_file(follow=True)
 
     def next_file(self, follow=False):
@@ -382,7 +383,7 @@ class Window(QWidget):
                 self.file_status.setText("Download a model, then transcription will start")
                 self.ask_model()
             else:
-                self.start_file(rows[0], follow or not self.shown)
+                self.start_file(rows[0], follow or not (self.shown or self.dismissed))
         self.refresh_buttons()
 
     def start_file(self, row, follow):

@@ -36,21 +36,31 @@ class Row(QTreeWidgetItem):
 
 
 class QueueList(QTreeWidget):
-    row_chosen = Signal(object)
+    row_chosen = Signal(object)  # None - nothing is selected
     transcribe_asked = Signal(list)
 
     def __init__(self):
         super().__init__()
+        self.chosen = None
         self.setHeaderLabels(["Name", "Status"])
         self.setRootIsDecorated(False)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.header().setStretchLastSection(False)
         self.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.currentItemChanged.connect(lambda row, _: row and self.row_chosen.emit(row))
+        self.currentItemChanged.connect(lambda *_: self._choose())
+        self.itemSelectionChanged.connect(self._choose)
         self.itemDoubleClicked.connect(lambda row, _: self.show_file(row))
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_menu)
+
+    def _choose(self):
+        """Out of several selected rows takes the current one. Qt keeps a row current even after it is deselected."""
+        rows, row = self.selectedItems(), self.currentItem()
+        row = row if row in rows else rows[0] if rows else None
+        if row is not self.chosen:
+            self.chosen = row
+            self.row_chosen.emit(row)
 
     def rows(self, *states):
         every = (self.topLevelItem(i) for i in range(self.topLevelItemCount()))

@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import common
 from common import HOME, audio, np, paths, spin, until
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QPoint, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QMouseEvent
 from PySide6.QtWidgets import QAbstractButton, QLabel, QMessageBox
 
 import devices
@@ -767,6 +767,82 @@ class App(unittest.TestCase):
         self.assertTrue(until(lambda: len(self.texts(self.lesson)) == 4 and not w.job, 5))
         w.queue.setCurrentItem(w.queue.topLevelItem(0))
         self.assertEqual((w.panel.title.text(), len(w.panel.segments)), ("1.mp3", 2))
+
+    def click(self, row=None, keys=Qt.NoModifier):
+        """Clicks a queue row, or the empty space below the rows."""
+        view = self.w.queue.viewport()
+        place = self.w.queue.visualItemRect(row).center() if row else view.rect().bottomLeft() + QPoint(20, -5)
+        for kind, held in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+            common.app.sendEvent(view, QMouseEvent(kind, place, view.mapToGlobal(place), Qt.LeftButton, held, keys))
+
+    def seen(self):
+        return self.w.panel.title.text(), self.w.panel.text.toPlainText()
+
+    def test_nothing_selected_shows_nothing(self):
+        FakeJob.hold = False
+        w = self.window()
+        w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"], start=True)
+        self.assertTrue(until(lambda: len(w.queue.rows("done")) == 2, 5))
+        one, two = w.queue.rows("done")
+        text, nothing = "Первая фраза. Вторая фраза.", ("Transcript", "")
+        self.click(one)
+        self.assertEqual(self.seen(), ("1.mp3", text))
+        self.click()
+        self.assertEqual((self.seen(), w.shown), (nothing, None))
+        w.panel.timecodes.setChecked(True)
+        w.panel.timecodes.setChecked(False)
+        self.assertEqual(self.seen(), nothing)
+        self.click(one)  # the same row again
+        self.assertEqual(self.seen(), ("1.mp3", text))
+        self.click(one, Qt.ControlModifier)
+        self.assertEqual(self.seen(), nothing)
+        self.click(one)
+        self.click(two, Qt.ControlModifier)
+        self.assertEqual(self.seen()[0], "2.mp3")
+        self.click(two, Qt.ControlModifier)  # the other one is still selected
+        self.assertEqual(self.seen()[0], "1.mp3")
+        w.remove_files()
+        self.assertEqual((self.seen(), w.queue.topLevelItemCount()), (nothing, 1))
+        self.click(two)
+        self.assertEqual(self.seen(), ("2.mp3", text))
+
+    def test_deselected_text_does_not_come_back_by_itself(self):
+        w = self.window()
+        w.add_files([self.lesson / f"{n}.mp3" for n in "123"], start=True)
+        self.assertTrue(until(lambda: len(w.panel.segments) == 2, 5))
+        self.click()
+        w.job.finish()
+        self.assertTrue(until(lambda: w.item and w.item.path.stem == "2" and len(w.item.segments) == 2, 5))
+        self.assertEqual((self.seen(), w.queue.selectedItems()), (("Transcript", ""), []))
+        self.click(w.item)
+        self.assertEqual(self.seen(), ("2.mp3", "Первая фраза. Вторая фраза."))
+        w.job.finish()
+        self.assertTrue(until(lambda: w.shown.path.stem == "3" and len(w.panel.segments) == 2, 5))  # followed again
+        self.click()
+        w.toggle_queue()
+        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertEqual(self.seen()[0], "Transcript")
+        w.toggle_queue()  # Start shows what it starts
+        self.assertEqual(self.seen()[0], "3.mp3")
+
+    def test_recording_can_be_deselected(self):
+        w = self.window()
+        w.start_record()
+        self.assertTrue(until(lambda: w.live and len(w.panel.segments) == 2, 5))
+        self.click()
+        w.live.segment.emit((2, 3, "Третья."))
+        w.live.draft.emit((3, 4, "Четвёртая"))
+        spin(50)
+        self.assertEqual(self.seen(), ("Transcript", ""))
+        self.click(w.recording)
+        self.assertEqual(self.seen()[1], "Первая фраза. Вторая фраза. Третья. Четвёртая")
+        self.click()
+        w.toggle_record()
+        self.assertTrue(until(lambda: w.job, 5))
+        self.assertEqual(self.seen(), ("Transcript", ""))  # the final pass does not open it either
+        w.job.finish()
+        self.assertTrue(until(lambda: w.queue.rows("done"), 5))
+        self.assertEqual(self.seen(), ("Transcript", ""))
 
     def test_interface_is_english(self):
         w = self.window()
