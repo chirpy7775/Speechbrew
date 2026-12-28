@@ -533,7 +533,7 @@ class Window(QWidget):
             self.warm.cancel()
         self.live_soon = live
         after_file = live and self.job and not self.stopping  # the file is finished first, live text starts right after it
-        path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M.wav"))
+        path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M-%S.wav"))
         row = self.recording = Row(path, "record", "Recording")
         self.queue.put_before(("run", "wait") if live and not after_file else ("wait",), row)
         self.recorder = audio.Recorder(path, self.cfg["source"], self.cfg["mic"], self.cfg["speaker"], self)

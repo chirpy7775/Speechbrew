@@ -196,6 +196,11 @@ class App(unittest.TestCase):
         self.assertEqual(self.texts(), [f"{name} (incomplete).srt", f"{name} (incomplete).txt"])
         self.assertIn("Вторая", (paths.TRANSCRIPTS / self.texts()[1]).read_text("utf-8-sig"))
 
+    def test_recording_name_has_seconds(self):
+        w = self.window()
+        w.start_record()
+        self.assertRegex(w.recording.path.name, r"^Recording \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.wav$")
+
     def test_stopping_keeps_text_and_file_can_restart(self):
         w = self.window()
         w.add_files([self.lesson / "lecture.mp3"], start=True)
