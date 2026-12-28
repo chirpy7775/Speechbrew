@@ -1,5 +1,7 @@
 import contextlib
 import hashlib
+import io
+import itertools
 import json
 import re
 import socket
@@ -22,17 +24,19 @@ import engine
 import export
 import fast_draft
 import file_job
+import keeper
 import live_job
 import models
 import queue_list
-import warm_up
 import wav
+import whisper_server
 import window
 
 GPU = [{"index": 0, "name": "Test GPU", "discrete": True}]
 
 
 HEARD = (0, 1, "Первая фраза."), (1, 2, "Вторая фраза.")
+CFG = {"model": "m", "language": "ru", "accurate": True, "skip_silence": True, "device": "auto"}
 
 
 class FakeRecorder(QThread):
@@ -56,15 +60,16 @@ class FakeRecorder(QThread):
 
 class FakeJob(QThread):
     """Stands in for FileJob and LiveJob: gives two phrases and waits."""
-    segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
+    segment, progress, status = Signal(object), Signal(float), Signal(str)
     draft = Signal(object)
     lag, done = Signal(float), Signal(object, str)
-    made, hold, cpu_engine = [], True, None
+    made, hold = [], True
     heard, clean = HEARD, None  # what the first pass hears and what all later ones hear (None - the same)
 
-    def __init__(self, source, cfg, gpus, parent):
+    def __init__(self, source, cfg, keeper, parent):
         super().__init__(parent)
-        self.source, self.gpus, self.segments, self.end = Path(source), gpus, [], None
+        self.source, self.segments, self.end, self.error = Path(source), [], None, ""
+        self.paused = False
         self.words = FakeJob.heard if FakeJob.clean is None or not FakeJob.made else FakeJob.clean
         FakeJob.made.append(self)
 
@@ -74,32 +79,44 @@ class FakeJob(QThread):
     def finish(self):
         self.end = "finish"
 
+    def pause(self):
+        self.paused = True
+
+    def resume(self):
+        self.paused = False
+
     def run(self):
         for seg in self.words:
             self.segments.append(seg)
             self.segment.emit(seg)
-        while FakeJob.hold and not self.end:
+        while (FakeJob.hold or self.paused) and not self.end:
             time.sleep(.02)
-        self.done.emit(None if self.end == "cancel" else self.segments, "")
+        self.done.emit(None if self.end == "cancel" else [] if self.error else self.segments, self.error)
 
 
-class FakeWarmUp(QThread):
-    """Replaces GPU preparation: does nothing but can take its time."""
-    done = Signal(bool)
-    made, hold = [], False
+class FakeServer:
+    """Replaces the engine with the model: loads at once, but can take its time or fail on some GPU (None - on the CPU)."""
+    made, hold, broken = [], False, ()
 
-    def __init__(self, cfg, gpu, gpus, parent):
-        super().__init__(parent)
-        self.mark, self.model, self.end = warm_up.mark(cfg, gpu, gpus), cfg["model"], False
-        FakeWarmUp.made.append(self.model)
+    def __init__(self, cfg, gpus):
+        self.cfg, self.gpus, self.gpu, self.language, self.stopped = dict(cfg), gpus, None, "ru", False
 
-    def cancel(self):
-        self.end = True
-
-    def run(self):
-        while FakeWarmUp.hold and not self.end:
+    def start(self, gpu):
+        self.gpu = gpu
+        FakeServer.made.append((self.cfg["model"], gpu))
+        while FakeServer.hold and not self.stopped:
             time.sleep(.02)
-        self.done.emit(not self.end)
+        if self.stopped:
+            raise engine.Cancelled
+        if gpu in FakeServer.broken:
+            raise engine.Failure("Out of memory.")
+        return self
+
+    def stop(self):
+        self.stopped = True
+
+    def alive(self):
+        return not self.stopped
 
 
 class FakeDownload(QThread):
@@ -126,6 +143,7 @@ class FakeNemo(threading.Thread):
     def __init__(self, until=1e9):
         super().__init__(daemon=True)
         self.server, self.until, self.asked = socket.create_server(("127.0.0.1", 0)), until, []
+        self.port = self.server.getsockname()[1]
         self.start()
 
     def run(self):
@@ -157,9 +175,9 @@ class App(unittest.TestCase):
     def setUp(self):
         self.saved = audio.Recorder, file_job.FileJob, live_job.LiveJob, devices.find_gpus, QMessageBox.question
         audio.Recorder, file_job.FileJob, live_job.LiveJob = FakeRecorder, FakeJob, FakeJob
-        real, warm_up.WarmUp = warm_up.WarmUp, FakeWarmUp
-        self.addCleanup(setattr, warm_up, "WarmUp", real)
-        FakeWarmUp.made, FakeWarmUp.hold = [], False
+        real, keeper.WhisperServer = keeper.WhisperServer, FakeServer
+        self.addCleanup(setattr, keeper, "WhisperServer", real)
+        FakeServer.made, FakeServer.hold, FakeServer.broken = [], False, ()
         devices.find_gpus = lambda: GPU
         QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
         FakeJob.made, FakeJob.hold, FakeJob.heard, FakeJob.clean = [], True, HEARD, None
@@ -180,7 +198,7 @@ class App(unittest.TestCase):
         self.w = window.Window()
         self.w.show()
         if ready:
-            self.assertTrue(until(lambda: not self.w.probing and not self.w.warm, 5))
+            self.assertTrue(until(self.w.keeper.ready, 5))
         return self.w
 
     def texts(self, folder=paths.TRANSCRIPTS):
@@ -195,11 +213,6 @@ class App(unittest.TestCase):
         name = w.recording.path.stem
         self.assertEqual(self.texts(), [f"{name} (incomplete).srt", f"{name} (incomplete).txt"])
         self.assertIn("Вторая", (paths.TRANSCRIPTS / self.texts()[1]).read_text("utf-8-sig"))
-
-    def test_recording_name_has_seconds(self):
-        w = self.window()
-        w.start_record()
-        self.assertRegex(w.recording.path.name, r"^Recording \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.wav$")
 
     def test_stopping_keeps_text_and_file_can_restart(self):
         w = self.window()
@@ -408,16 +421,17 @@ class App(unittest.TestCase):
     def test_new_recording_goes_before_the_clean_pass(self):
         w = self.window()
         self.dictate(w)
-        first = w.item
+        first, job = w.item, w.job
         w.start_record()
         self.assertTrue(until(lambda: w.live, 5))
-        self.assertIsNone(w.job)
-        self.assertEqual(first.text(1), "Waiting")
+        self.assertEqual((w.job, job.paused, first.text(1)), (None, True, "Paused, 0%"))
         w.toggle_record()
         self.assertTrue(until(lambda: not w.live and w.job, 5))
+        self.assertIsNot(w.item, first)  # the newest recording is finished first
         FakeJob.hold = False
         self.assertTrue(until(lambda: len(self.texts()) == 4 and not w.job and not w.live, 8))
         self.assertFalse([t for t in self.texts() if "draft" in t])
+        self.assertEqual(len(FakeJob.made), 4)  # the paused pass went on, it was not started again
 
     def test_redo_depends_on_live_text(self):
         w = self.window()
@@ -529,56 +543,118 @@ class App(unittest.TestCase):
         w.settings.source.setCurrentIndex(w.settings.source.findData("desktop"))
         self.assertEqual(w.record_warning.text(), "")
 
-    def test_live_waits_for_gpu(self):
-        devices.find_gpus = lambda: time.sleep(1.5) or GPU
+    def test_nothing_starts_until_the_model_is_loaded(self):
+        devices.find_gpus = lambda: time.sleep(.5) or GPU
+        FakeServer.hold = True
         w = self.window(ready=False)
-        w.start_record()
-        self.assertTrue(until(lambda: w.live, 5))
-        self.assertEqual(w.live.gpus, GPU)
-
-    def test_gpu_is_prepared_once_for_each_model(self):
-        FakeWarmUp.hold = True
-        w = self.window(ready=False)
-        self.assertTrue(until(lambda: w.warm, 5))
-        self.assertEqual((w.file_status.text(), w.busy()), (window.PREPARING, False))
         w.add_files([self.lesson / "1.mp3"], start=True)
-        spin(200)
-        self.assertEqual((w.job, w.file_status.text()), (None, window.PREPARING))
-        FakeWarmUp.hold = False
+        w.add_files([self.lesson / "2.mp3"])
+        for _ in "looking for GPUs", "loading":
+            self.assertEqual((w.rec.isEnabled(), w.go.isEnabled(), w.job), (False, False, None))
+            self.assertEqual((w.file_status.text(), w.settings.model.isEnabled()), (window.LOADING, True))
+            self.assertTrue(until(lambda: FakeServer.made, 5))
+        self.assertFalse(w.busy())
+        FakeServer.hold = False
         self.assertTrue(until(lambda: w.job, 5))
-        self.assertNotIn("Preparing", w.file_status.text())
+        self.assertTrue(w.rec.isEnabled())
+        self.assertNotIn("Loading", w.file_status.text())
         FakeJob.hold = False
-        self.assertTrue(until(lambda: not w.job, 5))
+        self.assertTrue(until(lambda: len(w.queue.rows("done")) == 1 and not w.job, 5))
+        FakeJob.hold = True
+        self.dictate(w)
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: not w.busy(), 5))
+        self.assertEqual(FakeServer.made, [("ggml-small-q5_1.bin", 0)])  # loaded once for everything
+        server = w.keeper.server
         w.close()
+        self.assertTrue(server.stopped)
 
+    def test_settings_load_another_model(self):
         base = paths.MODELS / "ggml-base-q5_1.bin"
         base.write_bytes(b"x")
         self.addCleanup(base.unlink)
         w = self.window()
-        self.assertEqual(FakeWarmUp.made, ["ggml-small-q5_1.bin"])  # the second launch of the program
-        w.settings.model.setCurrentIndex(w.settings.model.findData(base.name))
-        self.assertTrue(until(lambda: not w.warm, 5))
-        w.settings.model.setCurrentIndex(w.settings.model.findData("ggml-small-q5_1.bin"))
-        spin(100)
-        self.assertEqual(FakeWarmUp.made, ["ggml-small-q5_1.bin", base.name])
+        small, model, device = w.keeper.server, w.settings.model, w.settings.device
+        FakeServer.hold = True
+        model.setCurrentIndex(model.findData(base.name))
+        self.assertEqual((w.rec.isEnabled(), w.file_status.text()), (False, window.LOADING))
+        device.setCurrentIndex(device.findData("cpu"))  # changed their mind while it was loading
+        FakeServer.hold = False
+        self.assertTrue(until(w.keeper.ready, 5))
+        self.assertEqual((w.keeper.server.cfg["model"], w.keeper.server.gpu, small.stopped), (base.name, None, True))
+        self.assertTrue(w.rec.isEnabled())
+        FakeServer.made = []
+        w.settings.live.setChecked(False)
+        w.cfg.put("accurate", False)
+        w.next_file()
+        self.assertEqual((FakeServer.made, w.keeper.ready()), ([], True))  # these are sent with each request
 
-    def test_preparing_the_gpu_gives_way(self):
-        FakeWarmUp.hold = True
-        w = self.window(ready=False)
-        self.assertTrue(until(lambda: w.warm, 5))
         w.add_files([self.lesson / "1.mp3"], start=True)
-        w.settings.device.setCurrentIndex(w.settings.device.findData("cpu"))
         self.assertTrue(until(lambda: w.job, 5))
-        w.toggle_queue()
-        self.assertTrue(until(lambda: not w.job, 5))
-        w.settings.device.setCurrentIndex(w.settings.device.findData("auto"))
-        self.assertTrue(w.warm)  # it was not finished last time
-        w.start_record()
-        self.assertTrue(until(lambda: w.live, 5))
-        self.assertEqual((w.warm, w.cfg["prepared"]), (None, []))
-        w.close()  # in the middle of preparation too
-        w = self.window(ready=False)
-        self.assertTrue(until(lambda: w.warm, 5))
+        device.setCurrentIndex(device.findData("auto"))
+        spin(200)
+        self.assertEqual((FakeServer.made, w.job.isRunning()), ([], True))  # work is not interrupted for this
+        w.job.finish()
+        self.assertTrue(until(lambda: FakeServer.made == [(base.name, 0)] and w.keeper.ready(), 5))
+        w.keeper.server.stop()  # crashed
+        w.next_file()
+        self.assertTrue(until(lambda: len(FakeServer.made) == 2 and w.keeper.ready(), 5))
+        w.settings.live.setChecked(True)
+
+    def test_gpu_failure(self):
+        FakeServer.broken = (0,)
+        w = self.window()
+        self.assertEqual(FakeServer.made, [("ggml-small-q5_1.bin", 0), ("ggml-small-q5_1.bin", None)])
+        self.assertIn("runs on the CPU", w.file_status.text())
+        w.next_file()
+        self.assertEqual((len(FakeServer.made), w.keeper.ready()), (2, True))  # it does not try again and again
+        w.close()
+
+        FakeServer.made, FakeServer.broken = [], ()
+        w = self.window()
+        broken = w.keeper.server
+        self.assertTrue(w.keeper.to_cpu(broken))  # failed in the middle of work
+        self.assertEqual((w.keeper.server.gpu, broken.stopped, w.keeper.to_cpu(broken)), (None, True, True))
+        self.assertFalse(w.keeper.to_cpu(w.keeper.server))
+        w.next_file()
+        self.assertTrue(until(w.keeper.ready, 5))
+        self.assertEqual([gpu for _, gpu in FakeServer.made], [0, None, 0])  # another chance
+
+    def test_model_that_does_not_load(self):
+        FakeServer.broken = (0, None)
+        with self.assertLogs("engine", "ERROR"):
+            w = self.window()
+        self.assertEqual((w.file_status.text(), w.rec.isEnabled()), ("Out of memory.", True))  # audio can still be recorded
+        with self.assertRaisesRegex(engine.Failure, "Out of memory"):
+            w.keeper.whisper()
+        FakeServer.made, FakeServer.broken = [], ()
+        w.add_files([self.lesson / "1.mp3"])
+        w.toggle_queue()  # Start tries again
+        self.assertTrue(until(lambda: w.job, 5))
+        self.assertEqual((len(FakeServer.made), w.keeper.whisper().gpu), (1, 0))
+
+    def test_nemotron_is_loaded_when_it_is_on(self):
+        nemo = mock.Mock(**{"alive.return_value": True})
+        with mock.patch.object(fast_draft, "Nemo", return_value=nemo) as made, \
+                mock.patch.object(fast_draft, "ready", lambda cfg: cfg["fast_live"]):
+            w = self.window()
+            server = w.keeper.server
+            self.assertEqual((made.call_count, w.keeper.nemo), (0, None))
+            with mock.patch.object(models, "fast_installed", lambda: True):
+                w.settings.fast.setChecked(True)
+                self.assertTrue(until(w.keeper.ready, 5))
+                self.assertEqual((made.call_count, w.keeper.nemo, nemo.stop.called), (1, nemo, False))
+                self.assertIs(w.keeper.server, server)  # Whisper is not loaded again
+                w.settings.fast.setChecked(False)
+                self.assertTrue(until(w.keeper.ready, 5))
+            self.assertEqual((w.keeper.nemo, nemo.stop.called, w.keeper.server), (None, True, server))
+
+            nemo.alive.return_value = False  # it crashes every time
+            with mock.patch.object(models, "fast_installed", lambda: True):
+                w.settings.fast.setChecked(True)
+                self.assertTrue(until(w.keeper.ready, 5))
+                spin(200)
+            self.assertEqual((made.call_count, w.keeper.nemo, w.keeper.ready(), w.rec.isEnabled()), (2, None, True, True))
 
     def test_new_recording_goes_before_stopped_file(self):
         w = self.window()
@@ -656,9 +732,9 @@ class App(unittest.TestCase):
         w = self.window()
         w.add_files([self.lesson / "1.mp3"], start=True)
         self.assertTrue(until(lambda: len(w.panel.segments) == 2, 5))
-        w.job.done.disconnect(w.file_done)
-        w.job.end = "finish"
-        w.file_done([], "The engine stopped with an error (code 5).")
+        w.job.error = "The engine stopped with an error (code 5)."
+        w.job.finish()
+        self.assertTrue(until(lambda: not w.job, 5))
         self.assertEqual(self.texts(self.lesson), ["1 (incomplete).srt", "1 (incomplete).txt"])
         self.assertEqual(w.queue.topLevelItem(0).text(1), "Error")
         self.assertIn("code 5). Text so far is saved: 1 (incomplete).txt", w.file_status.text())
@@ -688,22 +764,72 @@ class App(unittest.TestCase):
         self.assertTrue(until(lambda: len(w.queue.rows("done")) == 4, 8))
         self.assertEqual([j.source.stem[:9] for j in FakeJob.made], ["1", "Recording", "2", "3"])
 
-    def test_live_text_starts_after_the_current_file(self):
+    def test_file_is_paused_for_a_recording(self):
         w = self.window()
         w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"], start=True)
-        self.assertTrue(until(lambda: w.job, 5))
+        self.assertTrue(until(lambda: w.job and len(w.panel.segments) == 2, 5))
+        file, job = w.item, w.job
+        job.progress.emit(.4)
         w.start_record()
-        spin(700)
-        self.assertIn("after the current file", w.record_status.text())
-        self.assertEqual((w.live, w.shown.path.stem), (None, "1"))
-        w.job.finish()
-        self.assertTrue(until(lambda: w.live and len(w.recording.segments) == 2, 5))
-        self.assertEqual((w.job, len(w.queue.rows("done")), len(w.queue.rows("wait"))), (None, 1, 1))
-        self.assertEqual(w.shown.path.stem, "1")  # finished text stays on the screen
-        FakeJob.hold = False
+        self.assertEqual((w.job, job.paused, file.state, file.text(1)), (None, True, "paused", "Paused, 40%"))
+        self.assertEqual((w.bar.value(), w.file_status.text(), w.go.isEnabled()), (0, window.PAUSED, False))
+        job.segment.emit((2, 3, "Долетела."))  # was already on its way when the file was paused
+        job.progress.emit(.5)
+        self.assertEqual((file.text(1), w.bar.value()), ("Paused, 40%", 0))
+        self.assertTrue(until(lambda: w.live and len(w.panel.segments) == 2, 5))  # the text comes at once
+        file.setSelected(True)
+        w.remove_files()
+        self.assertEqual(w.queue.topLevelItemCount(), 3)
         w.toggle_record()
+        self.assertTrue(until(lambda: w.job, 5))
+        self.assertIsNot(w.job, job)  # first the clean pass of the recording
+        self.assertTrue(job.paused)
+        w.job.finish()
+        self.assertTrue(until(lambda: w.job is job, 5))
+        self.assertEqual((job.paused, file.state, file.text(1), w.bar.value()), (False, "run", "50%", 500))
+        self.assertEqual(len(file.segments), 3)  # goes on, nothing is lost or started again
+        FakeJob.hold = False
         self.assertTrue(until(lambda: len(w.queue.rows("done")) == 3, 5))
         self.assertEqual([j.source.stem[:9] for j in FakeJob.made], ["1", "Recording", "Recording", "2"])
+
+    def test_recording_without_live_text_also_goes_first(self):
+        w = self.window()
+        w.settings.live.setChecked(False)
+        w.add_files([self.lesson / "1.mp3", self.lesson / "2.mp3"], start=True)
+        self.assertTrue(until(lambda: w.job, 5))
+        job = w.job
+        w.start_record()
+        spin(300)
+        self.assertEqual((w.job, job.paused), (job, False))  # the engine is not needed for it yet
+        w.toggle_record()
+        self.assertTrue(until(lambda: w.job is not job and w.job, 5))
+        self.assertTrue(job.paused and w.is_recording(w.item))
+        FakeJob.hold = False
+        self.assertTrue(until(lambda: len(w.queue.rows("done")) == 3, 5))
+        w.settings.live.setChecked(True)
+
+    def test_paused_file_can_be_stopped(self):
+        for how in "Stop", "exit":
+            with self.subTest(how):
+                w = self.window()
+                w.add_files([self.lesson / "1.mp3"], start=True)
+                self.assertTrue(until(lambda: w.job and len(w.panel.segments) == 2, 5))
+                self.dictate(w)
+                if how == "Stop":
+                    w.toggle_queue()
+                    self.assertTrue(until(lambda: not w.job, 5))
+                    spin(200)
+                    self.assertEqual([row.text(1) for row in w.queue.rows("stopped")], ["Stopped", "Stopped"])
+                    self.assertFalse(w.busy())
+                w.close()
+                self.assertEqual(self.texts(self.lesson), ["1 (incomplete).srt", "1 (incomplete).txt"])
+                for f in self.lesson.iterdir():
+                    f.unlink()
+
+    def test_recording_name_has_seconds(self):
+        w = self.window()
+        w.start_record()
+        self.assertRegex(w.recording.path.name, r"^Recording \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.wav$")
 
     def test_only_started_files_are_transcribed(self):
         w = self.window()
@@ -752,19 +878,6 @@ class App(unittest.TestCase):
         new.setSelected(True)
         w.remove_files()  # the row of a running recording cannot be removed
         self.assertEqual(w.queue.topLevelItemCount(), 2)
-
-    def test_live_text_goes_before_files_while_gpu_is_searched(self):
-        devices.find_gpus = lambda: time.sleep(1.5) or GPU
-        w = self.window(ready=False)
-        w.add_files([self.lesson / "1.mp3"], start=True)
-        w.start_record()
-        self.assertTrue(until(lambda: w.live, 5))
-        self.assertIsNone(w.job)
-        self.assertNotIn("Checking", w.file_status.text())
-        FakeJob.hold = False
-        w.toggle_record()
-        self.assertTrue(until(lambda: len(w.queue.rows("done")) == 2, 5))
-        self.assertEqual(self.texts(self.lesson), ["1.srt", "1.txt"])
 
     def test_empty_recording_leaves_nothing(self):
         class Dead(FakeRecorder):
@@ -948,25 +1061,22 @@ class Pure(unittest.TestCase):
         path, asked, drafts, shown, out = HOME / "steady.wav", [], [], [], []
         path.unlink(missing_ok=True)
 
-        class Job(live_job.LiveJob):
-            def _serve(self, gpu):
-                self.drafting = sketch is not None
-                return ""
+        class Whisper:
+            gpu = 0
 
-            def _clean(self, url, pcm, offset):
+            def clean(self, pcm, offset, call, **fields):
                 asked.append((offset, len(pcm) / 16000, (path.stat().st_size - 44) / 32000))
                 time.sleep(think)
                 return [(offset, offset + len(pcm) / 16000, "Раз, два!")]
 
-            def _sketch(self, url, pcm, offset):
+        class Job(live_job.LiveJob):
+            def _sketch(self, pcm, offset):
                 drafts.append((offset, offset + len(pcm) / 16000))
                 time.sleep(sketch)
                 return (offset, offset + len(pcm) / 16000, "раз два три")
-        saved = fast_draft.ready, fast_draft.FastDraft._serve
-        fast_draft.ready, fast_draft.FastDraft._serve = lambda cfg: bool(nemo), lambda self: nemo.server.getsockname()[1]
-        self.addCleanup(lambda: (setattr(fast_draft, "ready", saved[0]), setattr(fast_draft.FastDraft, "_serve", saved[1])))
         wav = audio.WavFile(path)
-        job = self.job = Job(path, {"device": "cpu", "language": "ru"}, [])
+        job = self.job = Job(path, CFG, SimpleNamespace(whisper=Whisper, nemo=nemo))
+        job.drafting = sketch is not None
         job.done.connect(lambda s, e: out.append(e), Qt.DirectConnection)
         job.segment.connect(shown.append, Qt.DirectConnection)
         job.draft.connect(shown.append, Qt.DirectConnection)
@@ -1043,22 +1153,20 @@ class Pure(unittest.TestCase):
         wav = audio.WavFile(path)
         wav.write(self.speech((60, 3000)))
         wav.close()
-        serve, fast_draft.FastDraft._serve = fast_draft.FastDraft._serve, lambda self: nemo.server.getsockname()[1]
         try:
-            fast = fast_draft.FastDraft(path, "auto", shown.append, threading.RLock())
+            fast = fast_draft.FastDraft(nemo, path, "auto", shown.append, threading.RLock())
             fast.cut(50.0)
             fast.start()
             self.assertTrue(until(lambda: shown and shown[-1][2].endswith("10.0"), 5), shown[-1:])
         finally:
             fast.stop()
-            fast_draft.FastDraft._serve = serve
         fast.join(5)
         self.assertEqual([e["type"].split(".")[-1] for e in nemo.asked], ["update", "clear"])
         self.assertEqual((shown[0], shown[-1][:2]), ((50.0, 50.5, "0.5"), (50.0, 60.0)))
 
     def test_words_come_in_parts(self):
         shown = []
-        fast = fast_draft.FastDraft("", "ru", shown.append, threading.RLock())
+        fast = fast_draft.FastDraft(None, "", "ru", shown.append, threading.RLock())
 
         def hear(kind, at, text):
             fast._hear({"type": fast_draft.EVENT + kind, "audio_processed": at,
@@ -1089,23 +1197,23 @@ class Pure(unittest.TestCase):
         self.assertEqual(clean("Он в пехотных пехотных пехотных пехотных"), "Он в пехотных")
         self.assertEqual(clean("раз два три раз два четыре"), "раз два три раз два четыре")
 
-        job = live_job.LiveJob(HOME / "x.wav", {}, [])
+        server = whisper_server.WhisperServer(CFG, [])
         said = ((0, 5, " Усами сидел снаружи"), (5, 9, " и курил трубку."), (9, 9.1, " Сидел снаружи и курил"),
                 (9, 9.1, " Да."), (9.1, 10, " Продолжение следует..."))
-        job._ask = lambda *_, **__: {"segments": [dict(start=a, end=b, text=t) for a, b, t in said]}
-        self.assertEqual([t for _, _, t in job._clean("", np.zeros(160000, np.int16), 0)],
+        server.ask = lambda *_, **__: {"segments": [dict(start=a, end=b, text=t) for a, b, t in said]}
+        self.assertEqual([t for _, _, t in server.clean(np.zeros(160000, np.int16), 0, None)],
                          ["Усами сидел снаружи", "и курил трубку.", "Да."])
 
     def test_listens_again_when_there_is_too_little_text(self):
         def clean(seconds, *answers):
-            job, asked, left = live_job.LiveJob(HOME / "x.wav", {}, []), [], list(answers)
+            server, asked, left = whisper_server.WhisperServer(CFG, []), [], list(answers)
 
-            def ask(url, pcm, audio_ctx, **fields):
+            def ask(pcm, call, audio_ctx, **fields):
                 asked.append(audio_ctx)
                 text = left.pop(0)
                 return {"segments": [{"start": 0, "end": seconds, "text": text}] if text else []}
-            job._ask = ask
-            return "".join(t for _, _, t in job._clean("", np.zeros(int(seconds * 16000), np.int16), 0)), asked
+            server.ask = ask
+            return "".join(t for _, _, t in server.clean(np.zeros(int(seconds * 16000), np.int16), 0, None)), asked
         phrase = "Отдельные умы уже задолго до революции ясно видели ошибочность этих начал."
         self.assertEqual(clean(10, phrase), (phrase, [1024]))
         self.assertEqual(clean(10, "Субтитры сделал DimaTorzok", phrase), (phrase, [1024, 0]))
@@ -1189,32 +1297,95 @@ class Pure(unittest.TestCase):
         self.assertEqual(file_job.pieces(0, 90, [(1, 20), (22, 40), (41, 45)]), [[.8, 20.2], [21.8, 45.2]])
         self.assertEqual(file_job.pieces(0, 70, [(0, 70)]), [[0, 28], [28, 56], [56, 70]])
 
-    def listen_again(self, answer):
-        """A file where the engine lost the second of three phrases."""
+    def sound(self, seconds, amp=0):
+        """A file where each second has its own volume, so that a place can be recognized. Every tenth one is silent."""
         sound = audio.WavFile(HOME / f"{time.monotonic_ns()}.wav")
-        sound.write(np.zeros(30 * 16000, np.int16))
+        sound.write(np.repeat(np.arange(seconds, dtype=np.int16) * (np.arange(seconds) % 10 > 0) * amp, 16000).astype(np.int16))
         sound.close()
         self.addCleanup(sound.path.unlink)
+        return sound.path
+
+    def listen_again(self, answer):
+        """A file where the engine lost the second of three phrases."""
         before, after = (0, 9, "Начало."), (20, 30, "Конец.")
-        job, stopped = file_job.FileJob(sound.path, {"language": "ru", "model": "m"}, []), []
-        job.segments = [before, (10, 19, "Да."), after]
 
-        class Loaded:
-            cpu_engine = "engine"
-            _serve = stop = lambda *a: stopped.append(1)
+        class Whisper:
+            gpu = None
 
-            def __init__(self, *a):
-                pass
-
-            def _clean(self, url, pcm, offset, language):
+            def clean(self, pcm, offset, call, language, **fields):
                 return answer(job, len(pcm) / 16000, offset, language)
-        with mock.patch.object(file_job, "Loaded", Loaded):
-            try:
-                job._listen_again(sound.path, [(10, 19, [job.segments[1]])], [(10, 19)], None)
-            finally:
-                self.assertGreaterEqual(len(stopped), 2)  # started and closed
-                self.assertEqual((job.segments[0], job.segments[-1]), (before, after))
+        path = self.sound(30)
+        job = file_job.FileJob(path, CFG, SimpleNamespace(whisper=Whisper))
+        job.segments = [before, (10, 19, "Да."), after]
+        job._listen_again(path, [(10, 19, [job.segments[1]])], [(10, 19)])
+        self.assertEqual((job.segments[0], job.segments[-1]), (before, after))
         return job.segments[1:-1]
+
+    def read(self, seconds, act=lambda n, job: None, **cfg):
+        """Transcribes a file with an engine that hears a word in every second but the silent ones: its number. After each word
+        act(how many words there have been, job) may do something to the job. Returns (job, how many seconds each request had)."""
+        asked, count = [], itertools.count(1)
+
+        class Whisper:
+            gpu, gpus, language, cfg = 0, GPU, "de", CFG
+
+            def read(self, pcm, call, listener, **fields):
+                asked.append((round(len(pcm) / 16000), fields["language"]))
+                listener.voice(0, len(pcm) / 16000)
+                edges = [0, *(np.flatnonzero(np.diff(pcm)) + 1), len(pcm)]
+                for start, end in zip(edges, edges[1:]):
+                    if call.dropped:
+                        raise whisper_server.Dropped
+                    if pcm[start]:
+                        listener.heard((start / 16000, end / 16000, f"слово{pcm[start] // 20}"))
+                        act(next(count), job)
+        path = self.sound(seconds, 20)
+        job = file_job.FileJob(path, {**CFG, **cfg}, SimpleNamespace(whisper=Whisper, to_cpu=lambda broken: True))
+        job.total = seconds * 16000
+        with mock.patch.object(file_job, "PART", 60 * 16000):
+            job._transcribe(path)
+        self.assertEqual([(round(a, 3), round(b, 3), t) for a, b, t in job.segments],
+                         [(i, i + 1, f"слово{i}") for i in range(seconds) if i % 10])
+        return job, asked
+
+    def test_file_goes_on_after_a_pause(self):
+        def act(n, job):
+            if n in (5, 6, 30):
+                job.pause()
+                threading.Timer(.1, job.resume).start()
+        self.assertEqual([length for length, _ in self.read(40)[1]], [40])
+        job, asked = self.read(40, act, language="auto")
+        self.assertEqual(asked, [(40, "auto"), (34, "de"), (33, "de"), (6, "de")])  # the language is recognized once
+        self.assertRegex(job.stages.told(), "Paused 0.1 s")
+
+    def test_long_file_is_read_in_parts(self):
+        fields = self.read(150, language="auto")[1]
+        self.assertEqual((fields[0][1], {language for _, language in fields[1:]}), ("auto", {"de"}))  # recognized only once
+        self.assertTrue(all(32 <= length <= 60 for length, _ in fields[:-1]), fields)
+        self.assertGreaterEqual(sum(length for length, _ in fields), 150)
+
+    def test_file_survives_a_gpu_failure(self):
+        def act(n, job):
+            if n == 7:
+                raise engine.Failure("The device is lost.")
+        job, asked = self.read(20, act)
+        self.assertEqual([length for length, _ in asked], [20, 12])
+
+    def test_late_messages_of_a_dropped_request_are_ignored(self):
+        server, heard = whisper_server.WhisperServer(CFG, []), []
+        listener = whisper_server.Listener(heard.append, voice=lambda *a: heard.append(a), share=heard.append)
+        listener.name = "2.wav"
+        server._listener = listener
+        phrase = "[00:00:01.500 --> 01:00:02.000]   Привет."
+        server._read_text(io.BytesIO(f"Received request: 1.wav\n{phrase}\nReceived request: 2.wav\n{phrase}\n".encode()))
+        server._read_log(io.BytesIO("""main: processing '1.wav' (1 samples)
+whisper_print_progress_callback: progress =  50%
+main: processing '2.wav' (1 samples)
+x: VAD segment 0: start = 1.50, end = 2.25 (duration: 0.75)
+whisper_full_with_state: auto-detected language: en (p = 0.9)
+whisper_print_progress_callback: progress = 100%""".encode()))
+        self.assertEqual((heard, listener.count), ([(1.5, 3602.0, "Привет."), (1.5, 2.25), 1.0], 1))
+        self.assertEqual((server.language, len(server.lines)), ("en", 3))
 
     def test_second_listening_only_adds(self):
         def answer(text):
@@ -1225,13 +1396,13 @@ class Pure(unittest.TestCase):
 
     def test_second_listening_can_fail_or_be_cancelled(self):
         def crash(job, *a):
-            raise ConnectionResetError
+            raise engine.Failure("The engine stopped.")
         with self.assertLogs("engine", "ERROR"):
             self.assertEqual(self.listen_again(crash), [(10, 19, "Да.")])
 
         def cancel(job, *a):
             job.cancel()
-            raise ConnectionResetError
+            raise whisper_server.Dropped
         with self.assertRaises(engine.Cancelled), self.assertNoLogs("engine", "ERROR"):
             self.listen_again(cancel)
 

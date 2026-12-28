@@ -10,6 +10,15 @@ class Progress:
         self.fraction = 0.0
         self.first = None    # the fraction at which transcription itself began
         self.stage = ""
+        self.paused = 0.0
+
+    def pause(self):
+        self.paused = time.monotonic()
+
+    def resume(self):
+        """The pause does not count."""
+        away = time.monotonic() - self.paused
+        self.started, self.since = self.started + away, self.since + away
 
     def enter(self, stage):
         self.stage = stage

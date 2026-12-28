@@ -16,7 +16,7 @@ from widgets import Choice, open_path
 class SettingsTab(QScrollArea):
     models_asked = Signal()
     fast_asked = Signal()                     # Nemotron was turned on but is not downloaded yet
-    engine_changed = Signal()                 # another model or GPU was chosen
+    engine_changed = Signal()                 # something else has to be loaded now: another model or GPU, Nemotron
     sound_changed = Signal()                  # another recording source or device list
     _devices_found = Signal(object, object, str)
 
@@ -56,7 +56,9 @@ class SettingsTab(QScrollArea):
         row.addWidget(manage)
         self._field(form, "Model", row)
         self.model.currentIndexChanged.connect(self.engine_changed)
-        self._field(form, "Speech language", self._choice("language", LANGUAGES))
+        language = self._choice("language", LANGUAGES)
+        language.currentIndexChanged.connect(self.engine_changed)  # Nemotron does not know them all
+        self._field(form, "Speech language", language)
         self.device = self._choice("device")
         self._field(form, "Run on", self.device)
         self.device.currentIndexChanged.connect(self.engine_changed)
@@ -82,7 +84,7 @@ class SettingsTab(QScrollArea):
                                 "When off, the recording is transcribed in full after you stop.")
         self.fast = self._check("Use Nemotron while recording (faster)", "fast_live",
                                 "Words appear in about half a second as you speak. They come from one more model, Nemotron "
-                                "(742 MB to download, about 1 GB of memory while recording). After each pause the main "
+                                "(742 MB to download, about 1 GB of memory). After each pause the main "
                                 "model still makes the final text. Belarusian and Kazakh are not supported.")
         self.fast.toggled.connect(lambda on: on and not models.fast_installed() and self.fast_asked.emit())
         self.fast.setVisible(paths.NEMO.exists())
@@ -90,6 +92,8 @@ class SettingsTab(QScrollArea):
                                 "Live text is made phrase by phrase, so it has more mistakes. After you stop, "
                                 "the whole recording is transcribed again and the clean text replaces the draft.")
         self.live.toggled.connect(self._refresh)
+        for check in (self.live, self.fast):
+            check.toggled.connect(self.engine_changed)
         row = QHBoxLayout()
         self.rescan = QPushButton("Refresh devices")
         self.rescan.clicked.connect(self._refresh_sound)

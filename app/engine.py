@@ -65,18 +65,16 @@ class Stages:
 
 
 def common_args(cfg, gpu):
-    """Options shared by whisper-cli and whisper-server."""
+    """The engine's options. The rest is sent with each request, see whisper_server.options."""
     model = paths.MODELS / cfg["model"]
     if not cfg["model"] or not model.exists():
         raise BadModel("Model not found. Open Models and download one.")
-    beam = "5" if cfg["accurate"] else "1"  # how many variants of each phrase to compare
-    args = ["-m", paths.rel(model), "-l", cfg["language"], "-t", cfg["threads"] or auto_threads(),
-            "-bs", beam, "-bo", beam,
+    args = ["-m", paths.rel(model), "-t", cfg["threads"] or auto_threads(),
             "-mc", "0",             # do not look back at earlier text: otherwise phrases start looping
             "-ml", CUE, "-sow"]     # short phrases, broken only between words
     args += ["-ng"] if gpu is None else ["-dev", gpu]
-    if cfg["skip_silence"] and paths.VAD_MODEL.exists():
-        args += ["--vad", "-vm", paths.rel(paths.VAD_MODEL)]
+    if paths.VAD_MODEL.exists():
+        args += ["-vm", paths.rel(paths.VAD_MODEL)]
     return args
 
 

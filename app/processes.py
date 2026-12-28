@@ -1,6 +1,5 @@
 """Starts the engine: no console window, lower priority, exits together with the program."""
 import os
-import signal
 import subprocess
 from pathlib import Path
 
@@ -49,19 +48,6 @@ def kill(proc):
     if proc and proc.poll() is None:
         proc.kill()
         proc.wait()
-
-
-def freeze(proc, on):
-    """Freezes the engine in place or lets it go. A frozen one uses no CPU but keeps its memory."""
-    if not proc or proc.poll() is not None:
-        return
-    if paths.WINDOWS:
-        import ctypes
-        act = ctypes.WinDLL("ntdll")["NtSuspendProcess" if on else "NtResumeProcess"]
-        act.argtypes = [ctypes.c_void_p]
-        act(int(proc._handle))
-    else:
-        proc.send_signal(signal.SIGSTOP if on else signal.SIGCONT)
 
 
 def physical_cores():

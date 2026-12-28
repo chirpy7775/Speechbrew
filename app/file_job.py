@@ -1,27 +1,27 @@
-"""Transcribes a finished file: ffmpeg extracts the audio, whisper-cli turns it into text."""
+"""Transcribes a finished file: ffmpeg extracts the audio, the engine turns it into text."""
 import logging
 import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 import paths
-from engine import (
-    DETECTED, BadInput, Cancelled, Failure, Stages, common_args, explain, gpu_name, gpu_then_cpu, is_credits, pick_gpu)
+from engine import BadInput, BadModel, Cancelled, Failure, Stages, gpu_name, is_credits
+from live_job import MAX_CUT, find_cut
 from processes import kill, spawn
 from wav import HEADER, RATE, level_file
-from whisper_server import FEW, Loaded, letters
+from whisper_server import FEW, Call, Dropped, Listener, letters, options
 
 log = logging.getLogger("engine")
 
 DURATION = re.compile(r"^\s*Duration: (\d+):(\d+):(\d+)", re.M)
 AUDIO_TRACK = re.compile(r"^\s*Stream #\d+:\d+(?:\[\w+\])?(?:\((\w+)\))?: Audio:", re.M)
-SEGMENT = re.compile(r"^\[(\d+):(\d+):(\d+)\.(\d+) --> (\d+):(\d+):(\d+)\.(\d+)\]\s*(.*)$")
-SPEECH = re.compile(r"VAD segment \d+: start = ([\d.]+), end = ([\d.]+)")
+PART = 600 * RATE  # how much of a file the engine gets at once
 SHORT = 28   # s, Whisper takes this much audio in one go
 LEAST = 3    # s of speech without text that are worth listening to again
 
@@ -85,27 +85,36 @@ def pieces(start, end, speech):
 
 
 class FileJob(QThread):
+    """A file is read in parts, and it can be paused at any moment: later it goes on from the end of the last phrase."""
     segment = Signal(object)
     progress = Signal(float)
     status = Signal(str)
-    restarted = Signal()          # started over on the CPU, the previous segments are not needed
     done = Signal(object, str)    # segments, error ("" = success, None segments = cancelled)
 
-    def __init__(self, source, cfg, gpus, parent=None):
+    def __init__(self, source, cfg, keeper, parent=None):
         super().__init__(parent)
-        self.source, self.cfg, self.gpus = str(source), dict(cfg), gpus
+        self.source, self.cfg, self.keeper = str(source), dict(cfg), keeper
         self._cancelled = False
-        self._proc = self.server = None
-        self.cpu_engine = None  # the engine process if it runs on the CPU
+        self._proc = None
+        self._call = Call()
+        self._go = threading.Event()  # cleared while the engine is needed for something more important
+        self._go.set()
         self.stages = Stages()
         self.segments = []  # available after cancelling too, to save what is already transcribed
         self.language, self.duration, self.failure = cfg["language"], 0.0, None  # details for the API
 
+    def pause(self):
+        self._go.clear()
+        self._call.drop()
+
+    def resume(self):
+        self._go.set()
+
     def cancel(self):
         self._cancelled = True
         kill(self._proc)
-        if self.server:  # otherwise it would finish computing what nobody needs
-            self.server.stop()
+        self._call.drop()
+        self._go.set()
 
     def _start(self, args, **kw):
         if self._cancelled:
@@ -123,10 +132,11 @@ class FileJob(QThread):
         wav = paths.TMP / f"{uuid.uuid4().hex}.wav"
         try:
             self._stage("Extracting audio")
-            duration = self.duration = self._extract(wav)
-            result = gpu_then_cpu(lambda gpu: self._whisper(wav, duration, gpu),
-                                  pick_gpu(self.cfg["device"], self.gpus), self._switched_to_cpu)
-            self.done.emit(result, "")
+            self.duration = self._extract(wav)
+            self._transcribe(wav)
+            log.info("transcribed %.0f s of audio on %s with %s: %s", self.duration,
+                     gpu_name(self.server.gpu, self.server.gpus), self.server.cfg["model"], self.stages.told())
+            self.done.emit(self.segments, "")
         except Cancelled:
             self.done.emit(None, "")
         except Exception as e:  # otherwise the window would show it as running forever
@@ -139,9 +149,37 @@ class FileJob(QThread):
             except OSError:
                 pass
 
-    def _switched_to_cpu(self):
-        self.restarted.emit()
-        self.status.emit("The GPU failed, switching to the CPU")
+    def _ask(self, work):
+        """work(server, call) - a request to the engine. If a pause interrupts it, it is repeated after the pause.
+        If the GPU fails, it is repeated on the CPU."""
+        while True:
+            if not self._go.is_set():
+                stage = self.stages.name
+                self.stages.enter("Paused")
+                self._go.wait()
+                self.stages.enter(stage)
+            if self._cancelled:
+                raise Cancelled
+            call = self._call = Call()
+            if self._cancelled or not self._go.is_set():  # between the check and the new call
+                continue
+            server = self.server = self.keeper.whisper()
+            try:
+                return work(server, call)
+            except Dropped:
+                pass
+            except Cancelled:  # not this work: the engine was closed to load another model
+                time.sleep(.1)
+            except BadModel:
+                raise
+            except Failure:
+                if self._cancelled:
+                    raise Cancelled from None
+                if server.gpu is None:
+                    raise
+                self.status.emit("The GPU failed, switching to the CPU")
+                if not self.keeper.to_cpu(server):
+                    raise
 
     def _extract(self, wav):
         ffmpeg = paths.FFMPEG
@@ -165,83 +203,65 @@ class FileJob(QThread):
         level_file(wav)
         return duration
 
-    def _whisper(self, wav, duration, gpu):
-        self._stage("Loading model")
-        p = self._start([paths.WHISPER_CLI, *common_args(self.cfg, gpu), "-pp", "-f", paths.rel(wav)],
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.cpu_engine = p if gpu is None else None
-        lines, speech = [], []
+    def _transcribe(self, wav):
+        self.position = 0  # up to here the text is ready, in samples
+        self.total = (wav.stat().st_size - HEADER) // 2
+        speech = []
+        self._stage(*(("Finding speech",) if self.cfg["skip_silence"] and paths.VAD_MODEL.exists() else
+                      ("Transcribing", "First text")))
+        while self.total - self.position > RATE // 10:  # Whisper does not take less
+            self._ask(lambda server, call: self._read(server, call, wav, speech))
+        if places := unheard(self.segments, speech):
+            self._listen_again(wav, places, speech)
 
-        def read_log():
-            for raw in p.stderr:
-                line = raw.decode("utf-8", "replace").rstrip()
-                if m := re.search(r"progress =\s*(\d+)%", line):
-                    self.progress.emit(int(m[1]) / 100)
-                elif ": processing '" in line:  # the model is loaded
-                    self._stage(*(("Finding speech",) if "--vad" in p.args else ("Transcribing", "First text")))
-                elif "Reduced audio" in line:
-                    self._stage("Transcribing", "First text")
-                elif m := SPEECH.search(line):
-                    speech.append((float(m[1]), float(m[2])))
-                else:
-                    if m := DETECTED.search(line):
-                        self.language = m[1]
-                    lines.append(line)
-                    del lines[:-200]
-            p.stderr.close()
-        reader = threading.Thread(target=read_log, daemon=True)
-        reader.start()
+    def _read(self, server, call, wav, speech):
+        """The next part of the file. Long ones are cut at a pause: while the engine looks for speech in a part
+        it cannot be interrupted, and in a whole lecture that takes a minute."""
+        start = self.position
+        pcm = np.fromfile(wav, np.int16, min(PART, self.total - start), offset=HEADER + start * 2)
+        if start + len(pcm) < self.total:
+            pcm = pcm[:len(pcm) - MAX_CUT + find_cut(pcm[-MAX_CUT:], False)]
+        speech[:] = [(a, min(b, start / RATE)) for a, b in speech if a < start / RATE]  # the rest will be found again
 
-        segments = self.segments = []
-        for raw in p.stdout:
-            m = SEGMENT.match(raw.decode("utf-8", "replace").strip())
-            if not m:
-                continue
-            h1, m1, s1, f1, h2, m2, s2, f2 = map(int, m.groups()[:8])
-            text = m[9].strip()
+        def heard(seg):
+            a, b, text = seg
             if text and not is_credits(text):
-                seg = (h1 * 3600 + m1 * 60 + s1 + f1 / 1000, h2 * 3600 + m2 * 60 + s2 + f2 / 1000, text)
-                if not segments:
+                seg = (start / RATE + a, start / RATE + b, text)
+                if not self.segments:
                     self._stage("Transcribing")
-                segments.append(seg)
+                self.segments.append(seg)
                 self.segment.emit(seg)
-                self.progress.emit(min(1.0, seg[1] / duration))
-        code = p.wait()
-        reader.join(5)
-        p.stdout.close()
-        if self._cancelled:
-            raise Cancelled
-        if code:
-            raise explain(code, lines, gpu)
-        if places := unheard(segments, speech):
-            self._listen_again(wav, places, speech, gpu)
-        log.info("transcribed %.0f s of audio on %s with %s: %s", duration, gpu_name(gpu, self.gpus),
-                 self.cfg["model"], self.stages.told())
-        return self.segments
+            self.position = max(self.position, start + min(len(pcm), int(b * RATE)))
+            self.progress.emit(self.position / self.total)
 
-    def _listen_again(self, wav, places, speech, gpu):
+        def searched():
+            if self.stages.name == "Finding speech":
+                self._stage("Transcribing", "First text")
+        try:
+            server.read(pcm, call, Listener(
+                heard, voice=lambda a, b: speech.append((start / RATE + a, start / RATE + b)), searched=searched,
+                share=lambda done: self.progress.emit((start + done * len(pcm)) / self.total)),
+                **options(self.cfg, self.language))
+        finally:  # the language is recognized once, a pause must not change it in the middle of the file
+            if self.language == "auto" and self.segments:
+                self.language = server.language or "auto"
+        self.position = start + len(pcm)
+
+    def _listen_again(self, wav, places, speech):
         """Once in a while Whisper skips a phrase or writes made-up credits instead of it. Heard separately, it usually comes out.
         The text that is already there is never lost: only a longer one replaces it."""
-        server = self.server = Loaded(self.cfg, self.gpus, "second listening")
-        if self._cancelled:
-            server.stop()
+        self._stage("Transcribing", "Second listening")
         try:
-            self._stage("Loading model", "Loading model again")
-            url = server._serve(gpu)
-            self.cpu_engine = server.cpu_engine
-            self._stage("Transcribing", "Second listening")
             for start, end, old in places:
                 new = []
                 for a, b in pieces(start, end, speech):
                     pcm = np.fromfile(wav, np.int16, int((b - a) * RATE), offset=HEADER + int(a * RATE) * 2)
-                    new += server._clean(url, pcm, a, language=self.language)
+                    new += self._ask(lambda server, call, pcm=pcm, a=a: server.clean(
+                        pcm, a, call, **options(self.cfg, self.language)))
                 log.info("second listening at %.0f-%.0f s: %d letters, was %d", start, end, letters(new), letters(old))
                 if letters(new) > letters(old):
                     self.segments = sorted([seg for seg in self.segments if seg not in old] + new)
+        except Cancelled:
+            raise
         except Exception:  # not worth losing the whole transcript
-            if not self._cancelled:
-                log.exception("could not listen again")
-        finally:
-            server.stop()
-        if self._cancelled:
-            raise Cancelled
+            log.exception("could not listen again")

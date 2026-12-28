@@ -1,4 +1,4 @@
-"""Text during recording. While a phrase is being said, whisper-server transcribes it from its start again and again:
+"""Text during recording. While a phrase is being said, Whisper transcribes it from its start again and again:
 this is the draft. When the phrase ends, it is transcribed properly and never revisited."""
 import difflib
 import logging
@@ -12,10 +12,9 @@ from PySide6.QtCore import QThread, Signal
 
 import fast_draft
 import paths
-from engine import Cancelled, gpu_then_cpu, pick_gpu
-from processes import kill
+from engine import Cancelled
 from wav import HEADER, RATE
-from whisper_server import WhisperServer, invented, spoken, window
+from whisper_server import Call, Dropped, invented, options, spoken, window
 
 log = logging.getLogger("engine")
 
@@ -78,7 +77,7 @@ def find_cut(pcm, final):
     return (best or half + int(smooth.argmin()) + 2) * FRAME
 
 
-class LiveJob(QThread, WhisperServer):
+class LiveJob(QThread):
     """Reads the growing WAV from disk, so falling behind does not pile up in memory."""
     segment = Signal(object)
     draft = Signal(object)  # start of the phrase still being said, replaces the previous draft. None - there is none
@@ -86,9 +85,10 @@ class LiveJob(QThread, WhisperServer):
     lag = Signal(float)
     done = Signal(object, str)
 
-    def __init__(self, wav, cfg, gpus, parent=None):
+    def __init__(self, wav, cfg, keeper, parent=None):
         super().__init__(parent)
-        self.wav, self.cfg, self.gpus = wav, dict(cfg), gpus
+        self.wav, self.cfg, self.keeper = wav, dict(cfg), keeper
+        self._call = Call()
         self._finish = threading.Event()
         self._cancelled = threading.Event()
         self.segments = []
@@ -106,23 +106,23 @@ class LiveJob(QThread, WhisperServer):
     def cancel(self):
         self._cancelled.set()
         self._finish.set()
-        kill(self._proc)
+        self._call.drop()
 
     def run(self):
         segments = self.segments
         try:
-            self.status.emit("Loading model")
-            if fast_draft.ready(self.cfg):
-                self.fast = fast_draft.FastDraft(self.wav, self.cfg["language"], self.draft.emit, self.lock)
+            self.server = self.keeper.whisper()
+            if self.server.gpu is None:  # the CPU needs more rest, everything else runs on it too
+                self.rest, self.tries = 3, 1
+            if nemo := self.keeper.nemo:
+                self.fast = fast_draft.FastDraft(nemo, self.wav, self.cfg["language"], self.draft.emit, self.lock)
                 self.fast.start()
-            url = gpu_then_cpu(self._serve, pick_gpu(self.cfg["device"], self.gpus),
-                               lambda: self.status.emit("The GPU failed, switching to the CPU"))
             self.status.emit("Listening")
-            self._loop(url, segments)
+            self._loop(segments)
             self._stop_fast()
             self.draft.emit(None)
             self.done.emit(segments, "")
-        except Cancelled:
+        except (Cancelled, Dropped):
             self._stop_fast()
             self.done.emit(None, "")
         except Exception as e:
@@ -132,15 +132,8 @@ class LiveJob(QThread, WhisperServer):
             else:
                 log.exception("live text stopped")
                 self.done.emit(segments, str(e) or "Transcription was interrupted")
-        finally:
-            kill(self._proc)
 
-    def _serve(self, gpu):
-        # the CPU needs more rest, everything else runs on it too. And a GPU warms up the first time
-        self.rest, self.tries = (3, 1) if gpu is None else (1.5, 2)
-        return super()._serve(gpu)
-
-    def _loop(self, url, segments):
+    def _loop(self, segments):
         pos = due = slow = 0
         draft = None  # what is shown in grey now
         with open(self.wav, "rb") as f:
@@ -156,7 +149,7 @@ class LiveJob(QThread, WhisperServer):
                     draft = None
                 if cut := self._cut(pcm, final):
                     began = time.monotonic()
-                    found = list(self._clean(url, pcm[:cut], pos / RATE))
+                    found = self.server.clean(pcm[:cut], pos / RATE, self._call, **options(self.cfg))
                     self.cost = time.monotonic() - began
                     pos += cut
                     if draft and not final:  # some words may have come after the cut, keep them until a new draft
@@ -171,7 +164,7 @@ class LiveJob(QThread, WhisperServer):
                     due = 0
                 elif self.drafting and not fast and total >= due and len(pcm) >= RATE:
                     began = time.monotonic()
-                    draft = self._sketch(url, pcm, pos / RATE)
+                    draft = self._sketch(pcm, pos / RATE)
                     self.draft.emit(draft)
                     took = time.monotonic() - began
                     due = total + int(max(0.5, self.rest * took) * RATE)
@@ -208,9 +201,10 @@ class LiveJob(QThread, WhisperServer):
             return 0
         return phrase_end(pcm) or (find_cut(pcm, False) if len(pcm) >= max(LONG, least) else 0)
 
-    def _sketch(self, url, pcm, offset):
+    def _sketch(self, pcm, offset):
         """A draft: fast and without word times."""
-        answer = self._ask(url, pcm, audio_ctx=window(pcm, 512), vad="true", no_timestamps="true",
-                           token_timestamps="false", beam_size=1, best_of=1, temperature_inc=0)
+        answer = self.server.ask(pcm, self._call, audio_ctx=window(pcm, 512), no_timestamps="true",
+                                 token_timestamps="false", temperature_inc=0, response_format="json",
+                                 **options(self.cfg) | dict(vad="true", beam_size=1, best_of=1))
         text = without_loops(" ".join(answer.get("text", "").split()))
         return (offset, offset + len(pcm) / RATE, text) if text and not invented(text) else None

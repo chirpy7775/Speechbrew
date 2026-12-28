@@ -16,12 +16,11 @@ import audio
 import devices
 import export
 import file_job
+import keeper
 import live_job
 import models
 import paths
-import warm_up
 from api_tab import ApiTab
-from engine import pick_gpu
 from models_dialog import ModelsDialog
 from progress import Progress
 from queue_list import QueueList, Row
@@ -38,7 +37,8 @@ MEDIA = {"." + e for e in (
     "mp3 wav m4a aac ogg oga opus flac wma amr aiff aif ac3 mka caf "
     "mp4 mkv avi mov webm wmv flv m4v mpg mpeg ts mts m2ts 3gp ogv vob").split()}
 
-PREPARING = "Preparing the GPU. This takes a while only the first time"
+LOADING = "Loading the model"
+PAUSED = "Paused, will go on after the recording"
 
 STYLE = """
 QWidget { font-size: 10pt; }
@@ -60,8 +60,9 @@ QLabel#warn { color: #d9822b; }
 
 
 class Window(QWidget):
-    """There is one engine: it is busy either with a file (job) or with live text (live). Live text matters more.
-    What to do next is always decided by next_file. API requests have their own engine, run by Api itself."""
+    """There is one engine with one model, loaded when the program starts, see keeper. Recordings matter most, then files,
+    then API requests. So a file is paused for a recording, and requests wait until there is nothing else to do.
+    What to do next is always decided by next_file."""
     gpus_found = Signal(object)
     folder_scanned = Signal(object, bool)
 
@@ -69,13 +70,13 @@ class Window(QWidget):
         super().__init__()
         self.cfg = Settings()
         self.saver = Saver(self.cfg)
-        self.gpus, self.probing = [], True   # GPUs are still being looked for
-        self.warm = None                     # the GPU is being prepared for its first work
-        self.job = self.item = None          # the file being transcribed and its row
-        self.stopping = ""                   # transcription is being stopped, the row will go to this state
+        self.keeper = keeper.Keeper(self.cfg, self)
+        self.job = self.item = None          # the file being transcribed and its row. Paused ones are in their rows
+        self.stopping = False                # the queue is being stopped
         self.recorder = self.live = None     # recording and live text
         self.recording = None                # the recording's row until it is decided what to do with it next
-        self.live_soon = False               # live text is waiting for the engine, do not give it to other files
+        self.live_soon = False               # live text is about to start, do not give the engine to other files
+        self.waiting = False                 # there are files to transcribe, so API requests wait
         self.draft = None                    # the phrase of the recording still being said
         self.shown = None                    # the queue row whose text is shown
         self.dismissed = False               # the user deselected it, so the next file does not open its text by itself
@@ -90,8 +91,8 @@ class Window(QWidget):
         self.resize(1040, 680)
         self.settings = SettingsTab(self.cfg)
         self.panel = TranscriptPanel(self.cfg)
-        self.api = api.Api(self.cfg, lambda: None if self.probing or self.warm else self.gpus,
-                           lambda: self.job or self.live, self)
+        self.api = api.Api(self.cfg, self.keeper, lambda: self.keeper.ready() and not (
+            self.job or self.live or self.live_soon or self.waiting), self)
         self.api_tab = ApiTab(self.cfg, self.api)
         self.models_dialog = ModelsDialog(self, lambda: self.busy() or self.api.busy())
         self._build()
@@ -99,7 +100,8 @@ class Window(QWidget):
         self.settings.models_asked.connect(self.show_models)
         self.settings.fast_asked.connect(self.ask_fast)
         self.settings.sound_changed.connect(self.check_sound)
-        self.settings.engine_changed.connect(self.prepare_gpu)
+        self.settings.engine_changed.connect(self.next_file)
+        self.keeper.changed.connect(self.engine_loaded)
         self.panel.folder_asked.connect(self.open_transcripts)
         self.models_dialog.changed.connect(self.models_changed)
         self.models_dialog.moved.connect(self.show_download)
@@ -250,40 +252,18 @@ class Window(QWidget):
     def models_changed(self):
         self.settings.refresh_models()
         self.settings.check_fast()
-        self.prepare_gpu()
-        if self.cfg["model"]:
-            self.next_file()
-
-    def set_gpus(self, gpus):
-        self.gpus, self.probing = gpus, False
-        self.settings.show_gpus(gpus)
-        self.prepare_gpu()
         self.next_file()
 
-    def prepare_gpu(self):
-        """The GPU's first work with a new model starts slowly, so we do it in advance."""
-        gpu = pick_gpu(self.cfg["device"], self.gpus)
-        wanted = gpu is not None and self.cfg["model"] and warm_up.mark(self.cfg, gpu, self.gpus)
-        if self.warm:
-            if self.warm.mark != wanted:  # another one was chosen, gpu_prepared will continue
-                self.warm.cancel()
-        elif wanted and wanted not in self.cfg["prepared"] and not (self.busy() or self.api.busy() or self.closing):
-            self.warm = warm_up.WarmUp(self.cfg, gpu, self.gpus, self)
-            self.warm.done.connect(self.gpu_prepared)
-            self.warm.start()
-            self.file_status.setText(PREPARING)
+    def set_gpus(self, gpus):
+        self.keeper.gpus = gpus
+        self.settings.show_gpus(gpus)
+        self.next_file()
 
-    def gpu_prepared(self, finished):
+    def engine_loaded(self):
         if self.closing:
             return
-        self.warm.wait()
-        self.warm.deleteLater()
-        if finished:
-            self.cfg.put("prepared", (self.cfg["prepared"] + [self.warm.mark])[-20:])
-        self.warm = None
-        if self.file_status.text() == PREPARING:
-            self.file_status.setText("")
-        self.prepare_gpu()
+        note = "The GPU failed, so the model runs on the CPU" if self.keeper.switched else ""
+        self.file_status.setText(self.keeper.error or note)
         self.next_file()
 
     def check_sound(self):
@@ -292,16 +272,18 @@ class Window(QWidget):
             self.record_warning.setText(self.settings.sound_problem())
 
     def busy(self):
-        return bool(self.job or self.recorder or self.live)
+        return bool(self.job or self.recorder or self.live or self.queue.rows("paused"))
 
     def refresh_buttons(self):
-        can_start = self.queue.rows("new", "wait", "stopped") and not (self.live or self.live_soon or self.probing)
+        ready = self.keeper.ready()
+        can_start = self.queue.rows("new", "wait", "stopped") and ready and not (self.live or self.live_soon)
         self.go.setText("Stop" if self.job else "Start")
         set_danger(self.go, bool(self.job))
         self.go.setEnabled(not self.stopping if self.job else bool(can_start))
         self.rec.setText("Stop recording" if self.recorder else
                          "Don't wait, transcribe later" if self.live else "Record")
         self.rec.setIcon(QIcon() if self.recorder or self.live else self.dot)
+        self.rec.setEnabled(bool(self.recorder or self.live) or ready)
         set_danger(self.rec, bool(self.recorder))
         self.settings.lock(bool(self.recorder or self.live))
         keep_awake(self.busy())
@@ -375,7 +357,7 @@ class Window(QWidget):
 
     def remove_files(self):
         for row in self.queue.selectedItems():
-            if row.state not in ("run", "record"):
+            if row.state not in ("run", "paused", "record"):
                 self.remove_row(row)
         self.refresh_buttons()
 
@@ -383,8 +365,13 @@ class Window(QWidget):
         self.queue.drop(row)
 
     def toggle_queue(self):
-        if self.job:
-            self.stopping = "stopped"
+        if self.job:  # Stop stops the whole queue, not just one file
+            self.stopping = True
+            for row in self.queue.rows("wait"):
+                row.mark("new", "Waiting")
+            for row in self.queue.rows("paused"):
+                row.mark("stopped", "Stopped")
+                row.job.cancel()
             self.job.cancel()
             self.refresh_buttons()
         else:
@@ -394,78 +381,109 @@ class Window(QWidget):
         for row in rows:
             row.mark("wait", "Waiting")
         self.dismissed = False
+        if self.keeper.error and not self.busy():
+            self.keeper.refresh(again=True)
         self.next_file(follow=True)
 
+    @staticmethod
+    def is_recording(row):
+        return row.path.parent == paths.RECORDINGS
+
     def next_file(self, follow=False):
-        """Starts the first waiting row if the engine is free. Can be called at any time.
+        """Loads the engine if the settings have changed, then takes the next row. Can be called at any time.
         follow: show its text. Otherwise the screen keeps what the user is reading."""
-        rows = self.queue.rows("wait")
-        if rows and not self.job:
-            if self.live or self.live_soon:  # live text matters more, live_done will continue
-                self.file_status.setText("Files will be transcribed after the recording")
-            elif self.probing:  # set_gpus will continue
-                self.file_status.setText("Checking the GPU")
-            elif self.warm:  # gpu_prepared will continue
-                self.file_status.setText(PREPARING)
-            elif not self.cfg["model"]:  # models_changed will continue
+        rows = sorted(self.queue.rows("wait", "paused"), key=lambda row: not self.is_recording(row))  # recordings go first
+        self.waiting = bool(rows)
+        if rows and self.job and not self.stopping and self.is_recording(rows[0]) and not self.is_recording(self.item):
+            self.pause_file()
+        if not (self.job or self.live or self.live_soon):
+            self.keeper.refresh()
+            if self.keeper.gpus is None or self.keeper.loading:  # engine_loaded will continue
+                if self.cfg["model"]:
+                    self.file_status.setText(LOADING)
+            elif rows and not self.cfg["model"]:  # models_changed will continue
                 self.file_status.setText("Download a model, then transcription will start")
                 self.ask_model()
-            else:
+            elif rows:
                 self.start_file(rows[0], follow or not (self.shown or self.dismissed))
         self.refresh_buttons()
 
     def start_file(self, row, follow):
-        self.item = row
-        row.mark("run", "Running")
-        row.segments = []
+        """Starts a file or goes on with a paused one."""
+        self.item, paused = row, row.state == "paused"
+        if paused:
+            row.mark("run", self.percent(row))
+            row.progress.resume()
+        else:
+            row.mark("run", "Running")
+            row.segments, row.progress = [], Progress()
+            row.job = file_job.FileJob(row.path, self.cfg, self.keeper, self)
+            row.job.row = row
+        self.job = row.job
         if follow:
             self.queue.setCurrentItem(row)
         if follow or self.shown is row:
             self.show_row(row)
-        self.progress = Progress()
-        self.job = file_job.FileJob(row.path, self.cfg, self.gpus, self)
+        if paused:
+            self.file_status.setText(row.progress.stage)
+            self.bar.setValue(int(row.progress.fraction * 1000))
+            return self.job.resume()
         self.job.segment.connect(self.file_segment)
         self.job.progress.connect(self.file_progress)
         self.job.status.connect(self.file_stage)
-        self.job.restarted.connect(self.file_restarted)
         self.job.done.connect(self.file_done)
         self.job.start()
 
+    def pause_file(self):
+        """Something more important needs the engine. The file will go on from the same place."""
+        self.job.pause()
+        self.item.progress.pause()
+        self.item.mark("paused", f"Paused, {self.percent(self.item)}", PAUSED)
+        self.job = self.item = None
+        self.waiting = True
+        self.bar.setValue(0)
+        self.file_status.setText(PAUSED)
+
+    @staticmethod
+    def percent(row):
+        return f"{int(row.progress.fraction * 100)}%"
+
+    # What a job reports may arrive when it is already paused, so the row is taken from the job itself.
+
     def file_segment(self, seg):
-        self.add_segment(self.item, seg)
+        self.add_segment(self.sender().row, seg)
 
     def file_stage(self, text):
-        self.progress.enter(text)
-        self.file_status.setText(text)
+        row = self.sender().row
+        row.progress.enter(text)
+        if row is self.item:
+            self.file_status.setText(text)
 
     def file_progress(self, fraction):
-        self.file_status.setText(self.progress.update(fraction))
-        self.bar.setValue(int(self.progress.fraction * 1000))
-        self.item.setText(1, f"{int(self.progress.fraction * 100)}%")
-
-    def file_restarted(self):
-        self.progress.fraction = 0.0
-        self.bar.setValue(0)
-        self.item.segments = []
-        if self.shown is self.item:
-            self.show_row(self.item)
+        row = self.sender().row
+        text = row.progress.update(fraction)
+        if row is self.item:
+            self.file_status.setText(text)
+            self.bar.setValue(int(row.progress.fraction * 1000))
+            row.setText(1, self.percent(row))
 
     def file_done(self, segments, error):
         if self.closing:  # closeEvent saves everything
             return
-        job, row, stopping = self.job, self.item, self.stopping
-        self.job, self.item, self.stopping = None, None, ""
+        job = self.sender()
+        row = job.row
+        if row.job is job:
+            row.job = None
+        if row is self.item:
+            self.job, self.item, self.stopping = None, None, False
+            self.bar.setValue(0)
         job.wait()
         job.deleteLater()
-        if stopping == "stopped":  # Stop stops the whole queue, not just one file
-            for other in self.queue.rows("wait"):
-                other.mark("new", "Waiting")
-        self.bar.setValue(0)
-        watching, recording = self.shown is row, row.path.parent == paths.RECORDINGS
+        watching, recording = self.shown is row, self.is_recording(row)
         if segments:
             row.segments = segments  # the second listening adds phrases in the middle
         try:
-            state, text, message = self.file_outcome(row, segments, job.segments, error, stopping)
+            state, text, message = self.file_outcome(row, segments, job.segments, error)
         except Exception as e:  # whatever happens, the queue must go on
             log.exception("could not save the transcript of %s", row.path)
             state, text, message = "error", "Not saved", f"Could not save the transcript: {e}"
@@ -478,12 +496,10 @@ class Window(QWidget):
             self.record_status.setText("")  # the final pass is already mentioned above
         self.next_file(follow=watching and not recording)  # a finished recording stays on the screen
 
-    def file_outcome(self, row, segments, partial, error, stopping):
+    def file_outcome(self, row, segments, partial, error):
         """Saves what came out. Returns (state, row status, message)."""
         name = row.path.stem
         if segments is None:
-            if stopping == "wait":
-                return "wait", "Waiting", "Will continue after the recording"
             return "stopped", "Stopped", f"Stopped. {self.keep_partial(row, partial)}".strip()
         if error:
             return "error", "Error", f"{error} {self.keep_partial(row, partial)}".strip()
@@ -493,7 +509,7 @@ class Window(QWidget):
             return "done", "No speech", "No speech found. If it is quiet, turn off Skip silence."
         files = self.saver.save(segments, name, row.path)
         row.saved = files[0]
-        message = f"Done in {self.progress.spent()}. Saved: {self.saver.told(files, row.path)}"
+        message = f"Done in {row.progress.spent()}. Saved: {self.saver.told(files, row.path)}"
         if row.draft and row.draft.much_longer_than(segments):
             message += ". The draft has more text, so it is kept too"
             if not row.draft.files:
@@ -526,16 +542,12 @@ class Window(QWidget):
 
     def start_record(self):
         live = self.cfg["live"] and bool(self.cfg["model"])
-        if live and self.job and self.item.draft and not self.stopping:
-            self.stopping = "wait"  # the final pass of the previous recording gives way to the live text of the new one
-            self.job.cancel()
-        if self.warm:  # recording matters more, the GPU will get prepared on it
-            self.warm.cancel()
         self.live_soon = live
-        after_file = live and self.job and not self.stopping  # the file is finished first, live text starts right after it
+        if live and self.job and not self.stopping:
+            self.pause_file()
         path = paths.unique(paths.RECORDINGS / time.strftime("Recording %Y-%m-%d %H-%M-%S.wav"))
         row = self.recording = Row(path, "record", "Recording")
-        self.queue.put_before(("run", "wait") if live and not after_file else ("wait",), row)
+        self.queue.put_before(("paused", "wait"), row)
         self.recorder = audio.Recorder(path, self.cfg["source"], self.cfg["mic"], self.cfg["speaker"], self)
         self.recorder.level.connect(self.record_level)
         self.recorder.elapsed.connect(self.record_time)
@@ -546,8 +558,6 @@ class Window(QWidget):
         self.recorder.start()
         if not live:
             self.record_status.setText("Recording. The text will appear after you stop.")
-        elif after_file:
-            self.record_status.setText("Recording. The text will start after the current file.")
         else:
             self.queue.setCurrentItem(row)
             self.show_row(row)
@@ -562,16 +572,14 @@ class Window(QWidget):
         self.clock.setText(export.clock(sec))
 
     def start_live(self):
-        """Waits until the recording file appears, the GPUs are found and the engine is free."""
+        """Waits until the recording file appears and a file that is being stopped lets the engine go."""
         if not self.live_soon:
             return
-        if self.probing:  # without a GPU the CPU would do all the text
-            self.record_status.setText("Recording. Checking the GPU")
-        if self.job or self.probing or self.warm or not self.recording.path.exists():
+        if self.job or not self.recording.path.exists():
             QTimer.singleShot(200, self.start_live)
             return
         self.live_soon = False
-        self.live = live_job.LiveJob(self.recording.path, self.cfg, self.gpus, self)
+        self.live = live_job.LiveJob(self.recording.path, self.cfg, self.keeper, self)
         self.live.segment.connect(self.live_segment)
         self.live.draft.connect(self.live_draft)
         self.live.status.connect(self.record_status.setText)
@@ -634,7 +642,7 @@ class Window(QWidget):
             self.panel.tidy()
         if self.recorder:  # the engine crashed during recording, the recording itself goes on
             self.record_warning.setText(f"Live text stopped: {error} Recording continues and will be transcribed at the end.")
-            self.refresh_buttons()
+            self.next_file()
         elif segments is None or error:
             self.recording_ready()
         elif not segments and redo:
@@ -700,20 +708,25 @@ class Window(QWidget):
                 return event.ignore()
         self.closing, self.live_soon = True, False
         self.models_dialog.stop()
+        jobs = [row.job for row in self.queue.rows() if row.job]
+        for job in (self.live, *jobs):
+            if job:
+                job.cancel()
         self.api.close()
         if self.recorder:
             self.recorder.stop()
             self.recorder.wait(20000)
-        for job in (self.live, self.job, self.warm):
+        for job in (self.live, *jobs):
             if job:
-                job.cancel()
                 job.wait(20000)
+        self.keeper.stop()
         if self.recording:
             text = list(self.live.segments if self.live else self.recording.segments)
             self.saver.save_partial(text + [self.draft] * bool(self.draft), self.recording.path.stem)
-        if self.job and not self.item.draft:
-            self.saver.save_partial(self.job.segments, self.item.path.stem, self.item.path)
-        for row in self.queue.rows("run", "wait", "stopped", "new", "error", "done"):
+        for row in self.queue.rows("run", "paused"):
+            if not row.draft:
+                self.saver.save_partial(row.job.segments, row.path.stem, row.path)
+        for row in self.queue.rows("run", "paused", "wait", "stopped", "new", "error", "done"):
             if row.draft and not row.draft.files:  # the draft could not be saved right away
                 self.saver.save_partial(row.draft.segments, row.path.stem)
         keep_awake(False)

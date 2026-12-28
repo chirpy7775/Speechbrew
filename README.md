@@ -10,6 +10,8 @@ Turns video, audio, microphone and computer sound into text. Works offline, on t
 
 Download `Speechbrew-<version>-windows-x64.zip` (about 101 MB) from Releases, unpack the whole archive and run `Speechbrew.exe`. On the first start the program offers to download a model, so it needs the internet once. Needs 64-bit Windows. Tested on Windows 11.
 
+Every time it starts, the program loads the model into memory, usually for a few seconds. **Start** and **Record** become available when it is ready. The model stays loaded until you close the program, and Large v3 Turbo takes about 1 GB of memory.
+
 Nothing to install. To move the program to another computer, copy the whole `Speechbrew` folder, models included.
 
 To update, close the program, download the new archive and unpack it over the old `Speechbrew` folder, replacing files. Your models, settings, recordings and transcripts stay.
@@ -22,11 +24,11 @@ If you stop halfway, the text so far is saved as `<name> (incomplete)`. If a vid
 
 ## Record
 
-Press **Record** under the queue. The source is chosen in **Settings**: microphone, computer audio, or both (handy for online classes). Audio is written to `recordings` as you go, so it survives a crash, and even a power cut costs only the last seconds. The recording appears in the queue right away and goes ahead of the files that are waiting. If the computer cannot keep up with the speech, the text falls behind but nothing is lost.
+Press **Record** under the queue. The source is chosen in **Settings**: microphone, computer audio, or both (handy for online classes). Audio is written to `recordings` as you go, so it survives a crash, and even a power cut costs only the last seconds. The recording appears in the queue right away and goes ahead of the files. If a file is being transcribed, it is paused, and after the recording it goes on from the same place. If the computer cannot keep up with the speech, the text falls behind but nothing is lost.
 
 If you plug in headphones during a recording and the device is set to `Default`, the program switches to them. It warns you when the microphone is silent, a device is disconnected or the disk is almost full.
 
-While you speak, the current phrase is shown in grey and corrected on the go. After a pause it is transcribed once more and turns black. If the computer is too slow for that, the text appears in pieces about every 10 seconds. If a file is being transcribed when you press **Record**, live text starts right after it, and the other files wait until the recording ends. To see the grey words sooner, turn on **Use Nemotron while recording (faster)** in **Settings**: they appear in about half a second. It needs one more model, Nemotron (742 MB, downloaded once), and about 1 GB of memory while recording. It runs on the CPU. The clean text still comes from the main model. Belarusian and Kazakh are not supported and work as before.
+While you speak, the current phrase is shown in grey and corrected on the go. After a pause it is transcribed once more and turns black. If the computer is too slow for that, the text appears in pieces about every 10 seconds. To see the grey words sooner, turn on **Use Nemotron while recording (faster)** in **Settings**: they appear in about half a second. It needs one more model, Nemotron (742 MB, downloaded once), and about 1 GB of memory. It runs on the CPU. The clean text still comes from the main model. Belarusian and Kazakh are not supported and work as before.
 
 With **Redo the whole recording when it ends** on, the recording is transcribed again after you stop, and the clean text replaces the draft. If you turn off **Show text while recording**, the recording is transcribed only once, after you stop.
 
@@ -45,7 +47,7 @@ Click **Models…** in **Settings** to download others. You can also put your ow
 The **API** tab lets other programs send audio to Speechbrew and get the text back. It is off by default. It works like the OpenAI transcription API, so a program that supports that one usually needs only three things:
 
 - Base URL: the address from the tab, for example `http://127.0.0.1:8484/v1`. If the program asks for the full address, add `/audio/transcriptions`.
-- Model: `whisper-1` means the model chosen in **Settings**. The names of the other downloaded models are at `/v1/models`.
+- Model: any name, for example `whisper-1`. The model chosen in **Settings** always answers.
 - API key: the one from the tab. If it is empty there, any text will do.
 
 ```
@@ -61,11 +63,11 @@ print(client.audio.transcriptions.create(model="whisper-1", file=open("lecture.m
 | Field | Meaning |
 |---|---|
 | `file` | audio or video in any format the queue accepts, no size limit |
-| `model` | `whisper-1` or a name from `/v1/models` |
+| `model` | not used: the model from **Settings** answers |
 | `language` | two-letter code or `auto`; without it, the language from **Settings** |
 | `response_format` | `json` (default), `text`, `srt`, `vtt` or `verbose_json` with the time of each phrase |
 
-Requests are handled one at a time, but they do not wait for the queue or a recording: both go on together, only slower. Without a GPU they take turns on the processor: a request goes first and the file waits for it, or they swap every 20 seconds if the request is long. After a short request (up to 28 seconds of audio) the model stays in memory for 5 minutes, about 1 GB, so that the next ones are answered faster. The other options, such as **Mode** and **Skip silence**, come from **Settings**. Texts go only to the program that asked and are not saved. The answer comes when the whole file is done, so for long recordings raise the timeout in the other program.
+Requests are handled one at a time and come last: a recording and all the files in the queue go first. If a recording or a file starts in the middle of a request, the request is paused and goes on afterwards. So with a long queue the other program may stop waiting and report an error. The other options, such as **Mode** and **Skip silence**, come from **Settings**. Texts go only to the program that asked and are not saved. The answer comes when the whole file is done, so for long recordings raise the timeout in the other program.
 
 To use it from other devices, set **Available to** to **Local network** and allow access if Windows asks. Set an API key too, otherwise anyone on that network can use it. The connection is not encrypted, so do not open the port to the internet.
 
@@ -77,7 +79,7 @@ Not supported: word timestamps, streaming (the text comes in one piece), transla
 
 - Quiet speech goes missing: turn off **Skip silence**.
 - Out of memory: choose a smaller model.
-- "Preparing the GPU" on the first start: the graphics driver gets ready for the chosen model, which can take a minute. It happens again only after an update of the driver or the program, or with another model.
+- "Loading the model" takes long on the first start: the graphics driver gets ready for the chosen model, which can take a minute. It happens again only after an update of the driver or the program, or with another model.
 - The program thinks for too long: `data/log.txt` shows how many seconds each step took.
 - GPU errors: set **Run on** to **CPU**. If the GPU fails, the program switches to the CPU by itself.
 - Windows SmartScreen warning: the program is not signed. Click **More info**, then **Run anyway**.

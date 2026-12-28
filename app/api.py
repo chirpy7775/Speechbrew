@@ -1,5 +1,5 @@
 """API for other programs, the same as OpenAI's: whatever can talk to that one works here too.
-Requests go one at a time but have their own engine, so they do not stop the file queue or a recording."""
+Requests go one at a time and only when there is nothing to record or transcribe in the program itself."""
 import email
 import errno
 import hmac
@@ -17,11 +17,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 
 import api_job
 import export
-import models
 import paths
 from engine import BadInput, Cancelled
 from progress import Progress
@@ -29,7 +28,7 @@ from widgets import keep_awake
 
 log = logging.getLogger("api")
 
-CURRENT = "whisper-1"         # OpenAI's name for the model, here it means the one from Settings
+CURRENT = "whisper-1"         # OpenAI's name for the model
 FORMATS = ("json", "text", "srt", "verbose_json", "vtt")
 # whisper-cli silently returns empty text for an unknown language, so we check it ourselves.
 LANGUAGES = set("auto af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht "
@@ -249,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
                 "endpoints": [f"{method} {path}" for path, (method, _) in self.ROUTES.items() if path.count("/") > 1]}
 
     def models(self):
-        ids = [CURRENT] * bool(self.api.cfg["model"]) + [model_id(file) for file, _ in models.installed()]
+        ids = [CURRENT, model_id(self.api.cfg["model"])] if self.api.cfg["model"] else []
         return {"object": "list", "data": [{"id": i, "object": "model", "created": 0, "owned_by": "speechbrew"} for i in ids]}
 
     def transcribe(self):
@@ -289,29 +288,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def options(self, fields):
         """Checks the request fields. Returns (response format, recognition settings).
+        model is not looked at: the one from Settings is in memory, and it answers whatever name is asked for.
         prompt is not used: with it Whisper takes those words as already said and silently skips whole phrases."""
         def get(name, default=""):
             return fields.get(name, [""])[0].strip() or default
         kind = get("response_format", "json")
         if kind not in FORMATS:
             raise Refusal(400, f"Unknown response_format '{kind}'. Use one of: {', '.join(FORMATS)}.", "response_format")
-        cfg = {**self.api.cfg, "model": self.find_model(get("model", CURRENT))}
+        if not self.api.cfg["model"]:
+            raise Refusal(404, "No model yet. Open Models in Speechbrew and download one.", "model", "model_not_found")
+        cfg = dict(self.api.cfg)
         cfg["language"] = get("language", cfg["language"]).lower()
         if cfg["language"] not in LANGUAGES:
             raise Refusal(400, f"Unknown language '{cfg['language']}'. Use a two-letter code, such as en.", "language")
         if "word" in fields.get("timestamp_granularities[]", []) + fields.get("timestamp_granularities", []):
             raise Refusal(400, "Word timestamps are not supported, only segments.", "timestamp_granularities")
         return kind, cfg
-
-    def find_model(self, name):
-        have = {model_id(file): file for file, _ in models.installed()}
-        file = self.api.cfg["model"] if name == CURRENT else have.get(model_id(name))
-        if not have:
-            raise Refusal(404, "No model yet. Open Models in Speechbrew and download one.", "model", "model_not_found")
-        if not file:
-            raise Refusal(404, f"The model '{name}' does not exist. Available: {', '.join([CURRENT, *have])}.",
-                          "model", "model_not_found")
-        return file
 
     # ---------- connection ----------
 
@@ -392,14 +384,10 @@ class Server(ThreadingHTTPServer):
 class Api(QObject):
     told = Signal(int, str, str, str)  # request number, file name, state, details
 
-    def __init__(self, cfg, gpus, rival, parent=None):
-        """gpus() - GPUs, or None while they are being found or prepared. rival() - what the program itself is transcribing."""
+    def __init__(self, cfg, keeper, free, parent=None):
+        """free() - whether requests may use the engine now. Recordings and files matter more."""
         super().__init__(parent)
-        self.cfg, self.gpus, self.rival = cfg, gpus, rival
-        self.keeper = api_job.Keeper()
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.free_memory)
-        self.timer.start(10_000)
+        self.cfg, self.keeper, self.free = cfg, keeper, free
         self.server, self.problem = None, ""
         self.closing = False
         self.numbers = itertools.count(1)
@@ -430,11 +418,6 @@ class Api(QObject):
     def busy(self):
         return bool(self.active)
 
-    def free_memory(self):
-        """The model kept for short requests has not been needed for a while, or the API was turned off."""
-        if not self.line:
-            self.keeper.drop(api_job.KEEP if self.wanted() else 0)
-
     def close(self):
         """The program is closing: stops everything and waits until the requests clean up their files."""
         self.closing = True
@@ -442,7 +425,6 @@ class Api(QObject):
         end = time.monotonic() + 5
         while self.active and time.monotonic() < end:
             time.sleep(.05)
-        self.keeper.drop()
 
     def transcribe(self, file, cfg, say, unwanted):
         """Waits for its turn and transcribes. Runs in the request's thread. Returns (segments, job, time taken)."""
@@ -451,31 +433,27 @@ class Api(QObject):
         try:
             say("Waiting")
             while not unwanted():
-                if self.line[0] is ticket and (gpus := self.gpus()) is not None:
+                if self.line[0] is ticket and self.free():
                     break
                 time.sleep(.05)
             else:
                 raise Cancelled
-            job, progress, out = api_job.ApiJob(file, cfg, gpus, self.keeper), Progress(), []
+            job, progress, out = api_job.ApiJob(file, cfg, self.keeper), Progress(), []
 
             def moved(fraction):
                 progress.update(fraction)
                 say(f"{int(progress.fraction * 100)}%")
-
-            def restarted():
-                progress.fraction = 0.0
-            for signal, act in ((job.status, say), (job.progress, moved), (job.restarted, restarted),
-                                (job.done, lambda *result: out.append(result))):
+            for signal, act in ((job.status, say), (job.progress, moved), (job.done, lambda *result: out.append(result))):
                 signal.connect(act, Qt.DirectConnection)
-            turns = api_job.Turns(job, self.rival)
             job.start()
-            try:
-                while not job.wait(50):
-                    turns.tick()
-                    if unwanted():
-                        job.cancel()
-            finally:
-                turns.end()
+            paused = False
+            while not job.wait(50):
+                if unwanted():
+                    job.cancel()
+                elif paused == self.free():
+                    paused = not paused
+                    (job.pause if paused else job.resume)()
+                    say("Paused" if paused else "Transcribing")
             segments, error = out[0]
             if segments is None:
                 raise Cancelled

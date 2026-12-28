@@ -26,7 +26,6 @@ DEFAULTS = {
     "api_network": False,    # not only from this computer but also from the local network
     "api_port": 8484,
     "api_key": "",           # empty = no key
-    "prepared": [],          # which GPUs are already prepared with which models, see warm_up
 }
 
 LANGUAGES = [
@@ -45,7 +44,6 @@ CHECKS = {
     "threads": lambda v: 0 <= v <= 256,
     "api_port": lambda v: 1 <= v <= 65535,
     "api_key": lambda v: re.fullmatch(r"[!-~]*", v),  # nothing else can be sent in a header
-    "prepared": lambda v: all(isinstance(m, str) for m in v),
     "formats": lambda v: all(isinstance(f, str) and f in FORMATS for f in v),
 }
 

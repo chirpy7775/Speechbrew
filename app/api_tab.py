@@ -22,7 +22,7 @@ class ApiTab(QWidget):
         self.on.toggled.connect(lambda on: self._change("api", on))
         box.addWidget(self.on)
         hint = QLabel("Other programs can send audio here and get the text back. It works like the OpenAI transcription "
-                      "API and runs alongside the queue. The program must stay open.")
+                      "API. Recordings and the queue go first, requests wait for them. The program must stay open.")
         hint.setWordWrap(True)
         box.addWidget(hint)
 

@@ -29,6 +29,55 @@ def ready(cfg):
     return bool(cfg.get("fast_live") and cfg["language"] in LANGUAGES and models.fast_installed())
 
 
+class Nemo:
+    """The engine with Nemotron in memory. Serves one recording after another."""
+
+    def __init__(self):
+        self.port, self._proc, self._lines, self._began = 0, None, [], 0.0
+
+    def launch(self):
+        self._began = time.monotonic()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        p = self._proc = spawn(
+            [paths.NEMO, "serve", "--host", "127.0.0.1", "--port", self.port, "--no-ui",
+             "--asr-model", paths.rel(paths.MODELS / models.FAST.file), "--device", "cpu",
+             "--asr.backend.threads", min(4, auto_threads()),   # more does not make it faster
+             "--asr.streaming.rnnt_right_context", "6",         # answers every 0.56 s
+             "--asr.endpointing.enable=true",                    # splits speech into phrases itself
+             "--asr.batching.state_arena_slots", "1",           # there is only one recording, extra memory is not needed
+             "--max-upload-mb", "16384"],                       # otherwise it goes silent after 4.6 hours of recording
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+        def read_log():
+            for raw in p.stderr:
+                self._lines.append(raw.decode("utf-8", "replace").rstrip())
+                del self._lines[:-40]
+            p.stderr.close()
+        self._reader = threading.Thread(target=read_log, daemon=True)
+        self._reader.start()
+
+    def wait(self):
+        """Until the model is loaded. If it crashes instead, the reason goes to the log."""
+        web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        while self.alive():
+            try:
+                with web.open(f"http://127.0.0.1:{self.port}/health", timeout=2):
+                    log.info("Nemotron is ready: %.1f s", time.monotonic() - self._began)
+                    return
+            except OSError:
+                time.sleep(0.1)
+        self._reader.join(2)
+        log.warning("Nemotron stopped with code %s\n%s", self._proc.returncode, "\n".join(self._lines))
+
+    def alive(self):
+        return bool(self._proc) and self._proc.poll() is None
+
+    def stop(self):
+        kill(self._proc)
+
+
 class Socket:
     """Just as much of WebSocket as is needed to talk to our own server."""
 
@@ -78,10 +127,10 @@ class Socket:
 class FastDraft(threading.Thread):
     """Reads the same growing WAV as Whisper, but on its own. Sets failed if it did not work out."""
 
-    def __init__(self, wav, language, show, lock):
+    def __init__(self, nemo, wav, language, show, lock):
         """show(draft): (start, end, text) or None. Called under lock."""
         super().__init__(daemon=True)
-        self.wav, self.language, self.show, self.lock = wav, language, show, lock
+        self.nemo, self.wav, self.language, self.show, self.lock = nemo, wav, language, show, lock
         self.failed = self.connected = False
         self.started = time.monotonic()
         self.since = 0.0      # s, the text is final up to here
@@ -90,7 +139,7 @@ class FastDraft(threading.Thread):
         self.base = 0.0       # s, the place in the recording where the engine's clock starts
         self._bases = []
         self._stopped = threading.Event()
-        self._proc = self._socket = None
+        self._socket = None
 
     def works(self):
         return not self.failed and (self.connected or time.monotonic() - self.started < PATIENCE)
@@ -111,11 +160,12 @@ class FastDraft(threading.Thread):
     def stop(self):
         with self.lock:  # no more grey text after this
             self._stopped.set()
-        kill(self._proc)
+        if self._socket:
+            self._socket.close()
 
     def run(self):
         try:
-            self._socket = Socket(self._serve())
+            self._socket = Socket(self.nemo.port)
             self._socket.tell(type="session.update", session=dict(sample_rate=RATE, language=LANGUAGES[self.language]))
             self.connected = True
             threading.Thread(target=self._feed, daemon=True).start()
@@ -133,43 +183,8 @@ class FastDraft(threading.Thread):
                 self.failed, self.pieces = True, []
                 self.show(None)
         finally:
-            kill(self._proc)
             if self._socket:
                 self._socket.close()
-
-    def _serve(self):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        self._proc = p = spawn(
-            [paths.NEMO, "serve", "--host", "127.0.0.1", "--port", port, "--no-ui",
-             "--asr-model", paths.rel(paths.MODELS / models.FAST.file), "--device", "cpu",
-             "--asr.backend.threads", min(4, auto_threads()),   # more does not make it faster
-             "--asr.streaming.rnnt_right_context", "6",         # answers every 0.56 s
-             "--asr.endpointing.enable=true",                    # splits speech into phrases itself
-             "--asr.batching.state_arena_slots", "1",           # there is only one recording, extra memory is not needed
-             "--max-upload-mb", "16384"],                       # otherwise it goes silent after 4.6 hours of recording
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        lines = []
-
-        def read_log():
-            for raw in p.stderr:
-                lines.append(raw.decode("utf-8", "replace").rstrip())
-                del lines[:-40]
-            p.stderr.close()
-        reader = threading.Thread(target=read_log, daemon=True)
-        reader.start()
-        web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        while not self._stopped.is_set():
-            if p.poll() is not None:
-                reader.join(2)
-                raise OSError(f"code {p.returncode}\n" + "\n".join(lines))
-            try:
-                with web.open(f"http://127.0.0.1:{port}/health", timeout=2):
-                    return port
-            except OSError:
-                time.sleep(0.1)
-        raise OSError("stopped")
 
     def _feed(self):
         """Feeds new audio to the engine. If the engine cannot keep up, send itself waits."""

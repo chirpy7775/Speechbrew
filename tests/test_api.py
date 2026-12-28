@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from email.message import Message
+from pathlib import Path
 from types import SimpleNamespace
 
 import common
@@ -23,9 +24,10 @@ import api_job
 import devices
 import engine
 import file_job
+import keeper
 import live_job
 import test_app
-import warm_up
+import whisper_server
 import window
 
 SMALL, BASE = "ggml-small-q5_1.bin", "ggml-base-q5_1.bin"
@@ -34,26 +36,32 @@ HEARD = [(0.0, 1.5, "Первая фраза."), (1.5, 3.0, "Вторая фра
 
 class Job(QThread):
     """Replaces FileJob and ApiJob. Holds queue files (queue) and requests (api) separately while their name is in hold."""
-    segment, progress, status, restarted = Signal(object), Signal(float), Signal(str), Signal()
+    segment, progress, status = Signal(object), Signal(float), Signal(str)
     done = Signal(object, str)
-    made, going, hold, failure, cpu_engine = [], [], set(), None, None
+    made, going, hold, failure = [], [], set(), None
 
-    def __init__(self, source, cfg, gpus, owner):  # the window for FileJob, the model keeper for ApiJob
-        super().__init__(owner if isinstance(owner, window.Window) else None)
+    def __init__(self, source, cfg, keeper, parent=None):
+        super().__init__(parent)
         self.kind = "api" if str(source).endswith(".upload") else "queue"
-        self.cfg, self.gpus, self.segments, self.ended = dict(cfg), gpus, [], False
-        self.sound = open(source, "rb").read() if self.kind == "api" else b""
+        self.cfg, self.segments, self.ended, self.paused = dict(cfg), [], False, False
+        self.sound = Path(source).read_bytes() if self.kind == "api" else b""
         self.language, self.duration = "ru", 3.0
         Job.made.append(self)
 
     def cancel(self):
         self.ended = True
 
+    def pause(self):
+        self.paused = True
+
+    def resume(self):
+        self.paused = False
+
     def run(self):
         Job.going.append(self.kind)
         self.status.emit("Transcribing")
         self.progress.emit(.4)
-        while self.kind in Job.hold and not self.ended:
+        while (self.kind in Job.hold or self.paused) and not self.ended:
             time.sleep(.01)
         failure = Job.failure if self.kind == "api" else None
         self.failure = failure
@@ -75,12 +83,12 @@ class Server(unittest.TestCase):
     def setUp(self):
         for where, name, fake in ((audio, "Recorder", test_app.FakeRecorder), (file_job, "FileJob", Job),
                                   (api_job, "ApiJob", Job), (live_job, "LiveJob", test_app.FakeJob),
-                                  (warm_up, "WarmUp", test_app.FakeWarmUp),
+                                  (keeper, "WhisperServer", test_app.FakeServer),
                                   (devices, "find_gpus", lambda: test_app.GPU),
                                   (QMessageBox, "question", staticmethod(self.question))):
             self.addCleanup(setattr, where, name, getattr(where, name))
             setattr(where, name, fake)
-        test_app.FakeWarmUp.made, test_app.FakeWarmUp.hold = [], False
+        test_app.FakeServer.made, test_app.FakeServer.hold, test_app.FakeServer.broken = [], False, ()
         test_app.FakeJob.made, test_app.FakeJob.hold = [], True
         Job.made, Job.hold, Job.failure, self.asked = [], set(), None, []
         for m in (SMALL, BASE):
@@ -94,7 +102,7 @@ class Server(unittest.TestCase):
         self.w = window.Window()
         self.w.show()
         self.addCleanup(self.shut)
-        self.assertTrue(until(lambda: not self.w.probing and not self.w.warm, 5))
+        self.assertTrue(until(self.w.keeper.ready, 5))
         self.tab = self.w.api_tab
 
     def question(self, *a, **k):
@@ -168,19 +176,18 @@ class Server(unittest.TestCase):
     def test_request_settings(self):
         self.send()
         self.assertEqual([Job.made[-1].cfg[k] for k in ("model", "language")], [SMALL, "ru"])
-        self.assertEqual(Job.made[-1].gpus, test_app.GPU)
         self.send(model="base-q5_1", language="EN", prompt="Speechbrew, Влад", temperature="0.2", stream="true",
                   **{"timestamp_granularities[]": "segment", "unknown": "x"})
-        self.assertEqual(Job.made[-1].cfg, {**self.w.cfg, "model": BASE, "language": "en"})  # the rest has no effect
+        self.assertEqual(Job.made[-1].cfg, {**self.w.cfg, "language": "en"})  # the rest has no effect
         self.send(model=BASE, language="", temperature="", response_format="")
-        self.assertEqual([Job.made[-1].cfg[k] for k in ("model", "language")], [BASE, "ru"])
+        self.assertEqual([Job.made[-1].cfg[k] for k in ("model", "language")], [SMALL, "ru"])  # the loaded model answers
         self.assertEqual((self.w.cfg["model"], self.w.cfg["language"]), (SMALL, "ru"))  # the shared settings are untouched
 
     def test_models(self):
         status, answer = self.ask("GET", "/v1/models")
         self.assertEqual((status, answer["object"]), (200, "list"))
-        self.assertEqual([m["id"] for m in answer["data"]], ["whisper-1", "base-q5_1", "small-q5_1"])
-        self.refused(self.send(model="gpt-4o"), 404, "'gpt-4o' does not exist. Available: whisper-1, base-q5_1, small", "model")
+        self.assertEqual([m["id"] for m in answer["data"]], ["whisper-1", "small-q5_1"])
+        self.assertEqual(self.send(model="gpt-4o-transcribe")[0], 200)  # programs often have the name built in
         for m in (SMALL, BASE):
             (paths.MODELS / m).unlink()
         self.w.settings.refresh_models()
@@ -298,31 +305,54 @@ class Server(unittest.TestCase):
 
     # ---------- together with the rest of the program ----------
 
-    def test_works_alongside_the_queue(self):
+    def test_waits_for_the_queue(self):
         Job.hold = {"queue"}
-        self.w.add_files([HOME / "long.mp3"], start=True)
+        self.w.add_files([HOME / "1.mp3", HOME / "2.mp3"], start=True)
         self.assertTrue(until(lambda: self.w.job, 5))
-        for _ in range(3):
-            self.assertEqual(self.send()[0], 200)
-        self.assertTrue(self.w.job.isRunning())  # the file was being transcribed all this time
-        spin(50)
-        self.assertEqual((self.w.file_status.text(), self.w.queue.topLevelItem(0).text(1)), ("Transcribing", "40%"))
-        Job.hold = {"api"}  # and the other way round: the file ends while the request is still running
         out = self.later()
-        self.assertTrue(until(lambda: not self.w.job and Job.going == ["api"], 5))
-        self.assertEqual(self.w.queue.topLevelItem(0).text(1), "Done")
-        self.assertEqual((out, self.rows()[0]), ([], ("a.mp3", "40%")))
-        self.w.add_files([HOME / "next.mp3"], start=True)
-        self.assertTrue(until(lambda: self.w.queue.topLevelItem(1).text(1) == "Done", 5))
+        self.assertTrue(until(lambda: self.rows() == [("a.mp3", "Waiting")], 5))
+        spin(300)
+        self.assertEqual((out, [job.kind for job in Job.made]), ([], ["queue"]))
         Job.hold = set()
         self.assertTrue(until(lambda: out, 5))
-        self.assertEqual(out[0][0], 200)
+        self.assertEqual((out[0][0], [job.kind for job in Job.made]), (200, ["queue", "queue", "api"]))  # after all files
 
-    def test_works_alongside_a_recording(self):
+    def test_gives_way_to_a_file(self):
+        Job.hold = {"api", "queue"}
+        out = self.later()
+        self.assertTrue(until(lambda: self.rows() == [("a.mp3", "40%")], 5))
+        self.w.add_files([HOME / "long.mp3"], start=True)
+        self.assertTrue(until(lambda: self.rows() == [("a.mp3", "Paused")], 5))
+        request, file = Job.made
+        self.assertEqual((request.paused, file.paused, self.w.job), (True, False, file))
+        Job.hold = {"api"}
+        self.assertTrue(until(lambda: not self.w.job and not request.paused, 5))
+        self.assertEqual((self.w.queue.topLevelItem(0).text(1), out), ("Done", []))
+        Job.hold = set()
+        self.assertTrue(until(lambda: out, 5))
+        self.assertEqual((out[0][0], len(Job.made)), (200, 2))
+
+    def test_gives_way_to_a_recording(self):
+        Job.hold = {"api"}
+        out = self.later()
+        self.assertTrue(until(lambda: Job.made, 5))
         self.w.start_record()
-        self.assertTrue(until(lambda: self.w.live, 5))
+        self.assertTrue(until(lambda: self.w.live and Job.made[0].paused, 5))
+        second = self.later()
+        Job.hold = set()
+        spin(400)
+        self.assertEqual((out, second, len(Job.made)), ([], [], 1))
+        test_app.FakeJob.hold = False
+        self.w.toggle_record()
+        self.assertTrue(until(lambda: out and second, 8))
+        self.assertEqual([job.kind for job in Job.made], ["api", "queue", "api"])  # the clean pass of the recording goes first
+
+    def test_recording_without_live_text_does_not_hold_requests(self):
+        self.w.settings.live.setChecked(False)
+        self.w.start_record()
         self.assertEqual(self.send()[0], 200)
-        self.assertTrue(self.w.live.isRunning() and self.w.recorder.isRunning())
+        self.assertTrue(self.w.recorder.isRunning())
+        self.w.settings.live.setChecked(True)
 
     def test_requests_go_one_by_one(self):
         Job.hold, outs = {"api"}, []
@@ -336,14 +366,14 @@ class Server(unittest.TestCase):
         self.assertEqual([job.sound for job in Job.made], [b"0", b"1", b"2", b"3"])
         self.assertEqual({out[0][0] for out in outs}, {200})
 
-    def test_waits_for_the_gpu(self):
-        test_app.FakeWarmUp.hold = True
+    def test_waits_for_the_model(self):
+        test_app.FakeServer.hold = True
         self.w.settings.model.setCurrentIndex(self.w.settings.model.findData(BASE))
-        self.assertTrue(self.w.warm)
+        self.assertTrue(self.w.keeper.loading)
         out = self.later()
         spin(500)
         self.assertEqual((out, Job.made, self.rows()), ([], [], [("a.mp3", "Waiting")]))
-        test_app.FakeWarmUp.hold = False
+        test_app.FakeServer.hold = False
         self.assertTrue(until(lambda: out, 5))
         self.assertEqual((out[0][0], Job.made[0].cfg["model"]), (200, BASE))
 
@@ -477,93 +507,31 @@ class Default(unittest.TestCase):
         self.assertEqual({k: v for k, v in window.Settings().items() if k.startswith("api")},
                          {"api": False, "api_network": False, "api_port": 8484, "api_key": ""})
 
-    def test_turns_on_the_cpu(self):
-        """Real counter processes instead of engines: only one runs at any moment, and none is left frozen."""
-        self.addCleanup(setattr, api_job, "SLICE", api_job.SLICE)
-        api_job.SLICE = .6
+    def test_short_and_long_requests(self):
+        """A short one is asked in one go, a long one is read in parts like a file."""
+        class Whisper:
+            gpu, gpus, language, cfg = None, [], "en", {"model": SMALL}
 
-        def engine_(name):
-            code = f"import time\nwhile True: open({str(HOME / name)!r}, 'ab').write(b'x'); time.sleep(.01)"
-            p = subprocess.Popen([sys.executable, "-c", code])
-            self.addCleanup(lambda: (p.kill(), p.wait()))
-            self.assertTrue(until((HOME / name).exists, 5))
-            return SimpleNamespace(cpu_engine=p)
+            def clean(self, pcm, offset, call, **fields):
+                if pauses:
+                    pauses.pop()
+                    raise whisper_server.Dropped
+                return [(0, 1, f"short {len(pcm)} {fields['language']} {fields['beam_size']}")]
 
-        def moving(turns, sec=.3):
-            for _ in range(3):
-                turns.tick()
-                time.sleep(.05)
-            before = [(HOME / n).stat().st_size for n in ("own", "file")]
-            time.sleep(sec)
-            return [(HOME / n).stat().st_size > b for n, b in zip(("own", "file"), before)]
-        own, file = engine_("own"), engine_("file")
-        turns = api_job.Turns(own, lambda: rival)
-        rival = None
-        self.assertEqual(moving(turns), [True, True])  # there is no rival
-        rival = file
-        self.assertEqual(moving(turns), [True, False])  # the request goes first
-        time.sleep(.3)
-        self.assertEqual(moving(turns), [False, True])  # then they swap
-        time.sleep(.3)
-        self.assertEqual(moving(turns), [True, False])
-        turns.end()
-        self.assertEqual(moving(SimpleNamespace(tick=int)), [True, True])
-        rival = SimpleNamespace(cpu_engine=file.cpu_engine, asking=True)  # live text matters more than a request
-        self.assertEqual(moving(turns), [False, True])
-        rival.asking = False
-        self.assertEqual(moving(turns), [True, True])
-        rival.asking = True
-        self.assertEqual(moving(turns), [False, True])
-        file.cpu_engine.kill()  # the rival crashed or was stopped
-        file.cpu_engine.wait()
-        self.assertEqual(moving(turns), [True, False])
-        rival = SimpleNamespace(cpu_engine=None)  # it is on the GPU, nothing to share
-        self.assertEqual(moving(turns), [True, False])
-
-    def test_model_stays_loaded_for_a_while(self):
-        started = []
-
-        class Loaded(api_job.Loaded):
-            def _serve(self, gpu):
-                self._proc = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
-                self.lines, self.language = ["error: device lost"], "en"
-                started.append((self.cfg["model"], gpu, self))
-                return "http://x"
-
-            def _ask(self, url, pcm, **fields):
-                if Loaded.crash:
-                    Loaded.crash = False
-                    raise ConnectionResetError
-                return {"segments": [{"start": 0, "end": 1, "text": f"{fields['language']} {len(pcm)}"}]}
-        Loaded.crash = False
-        self.addCleanup(setattr, api_job, "Loaded", api_job.Loaded)
-        api_job.Loaded = Loaded
-        keeper, wav = api_job.Keeper(), HOME / "short.wav"
-        self.addCleanup(keeper.drop)
-        wav.unlink(missing_ok=True)
-        sound = audio.WavFile(wav)
-        sound.write(np.zeros(32000, np.int16))
-        sound.close()
-        cfg = {"model": SMALL, "language": "ru", "accurate": True, "threads": 0, "skip_silence": True, "device": "auto"}
-
-        def ask(gpu=0, **change):
-            job = api_job.ApiJob(wav, {**cfg, **change}, [], keeper)
-            return job._whisper(wav, 2.0, gpu)[0][2], job.language
-        self.assertEqual([ask(), ask(language="de"), ask(language="auto")],
-                         [("ru 32000", "ru"), ("de 32000", "de"), ("auto 32000", "en")])
-        self.assertEqual(len(started), 1)  # the language can be changed without a restart
-        ask(model=BASE)
-        self.assertEqual([s[0] for s in started], [SMALL, BASE])
-        self.assertIsNotNone(started[0][2]._proc.poll())  # the previous one is closed
-        keeper.drop(after=60)
-        self.assertIsNone(started[1][2]._proc.poll())  # it may still be useful
-        Loaded.crash = True
-        with self.assertRaises(engine.Failure), self.assertLogs("engine", "ERROR"):
-            ask(model=BASE)  # gpu_then_cpu will then retry on the CPU
-        ask(None, model=BASE)
-        self.assertEqual([s[:2] for s in started], [(SMALL, 0), (BASE, 0), (BASE, None)])
-        keeper.drop()
-        self.assertTrue(all(s[2]._proc.poll() is not None for s in started))
+            def read(self, pcm, call, listener, **fields):
+                listener.heard((0, 1, f"long {len(pcm)} {fields['language']} {fields['beam_size']}"))
+        cfg = {"model": SMALL, "language": "auto", "accurate": True, "skip_silence": False}
+        for seconds, pauses, text in ((2, [], "short 32000 auto 5"), (2, ["one"], "short 32000 auto 5"),
+                                      (30, [], "long 480000 auto 5")):
+            with self.subTest(text, pauses=len(pauses)):
+                wav = audio.WavFile(HOME / f"{time.monotonic_ns()}.wav")
+                self.addCleanup(wav.path.unlink)
+                wav.write(np.zeros(seconds * 16000, np.int16))
+                wav.close()
+                job = api_job.ApiJob(wav.path, cfg, SimpleNamespace(whisper=Whisper))
+                job.duration = seconds
+                job._transcribe(wav.path)
+                self.assertEqual((job.segments[0][2], job.language), (text, "en"))
 
 
 if __name__ == "__main__":

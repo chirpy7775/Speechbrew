@@ -10,7 +10,8 @@ from widgets import open_path, show_in_folder
 class Row(QTreeWidgetItem):
     """A queue row. States:
     new - added and waiting for Start; wait - will start by itself as soon as the engine is free;
-    record - still being recorded; run - being transcribed; stopped, done, error - finished."""
+    record - still being recorded; run - being transcribed; paused - will go on after something more important;
+    stopped, done, error - finished."""
 
     __eq__, __hash__ = object.__eq__, object.__hash__  # Qt only defines "less than", for sorting
 
@@ -22,6 +23,7 @@ class Row(QTreeWidgetItem):
         self.segments = []
         self.draft = None   # saving.Draft
         self.saved = None   # the file with the finished text
+        self.job = self.progress = None  # file_job.FileJob while it is running or paused
         self.mark(state, text)
 
     def mark(self, state, text, hint=""):
@@ -63,8 +65,9 @@ class QueueList(QTreeWidget):
             self.row_chosen.emit(row)
 
     def rows(self, *states):
+        """Rows in these states, or all of them."""
         every = (self.topLevelItem(i) for i in range(self.topLevelItemCount()))
-        return [row for row in every if row.state in states]
+        return [row for row in every if row.state in states or not states]
 
     def put_before(self, states, row):
         """Puts the row before the first row in one of these states, or at the end if there are none."""
