@@ -3,6 +3,7 @@ import struct
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 import common
 from common import Device, WindowsDevice, audio, np, paths, record
@@ -133,6 +134,22 @@ class Recording(unittest.TestCase):
             raise RuntimeError("no microphone found")
         _, _, done, _ = record(find, .5, "mic")
         self.assertEqual(done, ["no microphone found"])
+
+    @unittest.skipUnless(paths.WINDOWS, "only Windows has this")
+    def test_device_with_any_format_is_opened(self):
+        """Some USB microphones have a format that soundcard refuses, so the device's own format must not matter."""
+        mf, asked = audio.library().mediafoundation, []
+
+        def initialize(this, mode, flags, duration, period, wanted, session):
+            sound = bytes(mf._ffi.buffer(mf._ffi.cast("char *", wanted), 18))
+            asked.append((mode, flags, duration, struct.unpack("<HHIIHHH", sound)))
+            return 0
+        client = SimpleNamespace(lpVtbl=SimpleNamespace(Initialize=initialize))  # GetMixFormat is not even asked for
+        rec = mf._Recorder([[client]], audio.RATE, 1, audio.RATE * 2, False)
+        self.assertEqual((rec.samplerate, rec.channelmap), (16000, [0]))
+        self.assertEqual(asked, [(0, 0x88180000, 20_000_000, (3, 1, 16000, 64000, 4, 32, 0))])
+        mf._Recorder([[client]], audio.RATE, 1, audio.RATE * 2, True)
+        self.assertEqual(asked[1][1], 0x881a0000)
 
     def test_reason_goes_to_the_log_once(self):
         def find(kind, wanted):

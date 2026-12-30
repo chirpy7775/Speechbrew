@@ -4,6 +4,7 @@ import logging
 import os
 import queue
 import shutil
+import struct
 import threading
 import time
 
@@ -26,6 +27,21 @@ _error = ""
 _ready = threading.Event()
 
 
+def _open_any_format(self, ptr, samplerate, channels, blocksize, isloopback, exclusive_mode=False):
+    """Replaces soundcard's own way of opening a device. That one refuses devices whose format is not exactly what it
+    expects, for example some USB microphones. But Windows converts the audio itself, so we just ask for what we need."""
+    mf = _sc.mediafoundation
+    self._ptr, self.channelmap, self.samplerate, self._idle_start_time = ptr, list(range(channels)), samplerate, None
+    frame = channels * 4  # bytes, float32. In WAVEFORMATEX it is number 3
+    wanted = mf._ffi.new("char[]", struct.pack("<HHIIHHH", 3, channels, samplerate, samplerate * frame, frame, 32, 0))
+    flags = 0x80000000 | 0x08000000 | 0x00100000 | 0x00080000  # convert the format, with good quality; do not save the volume
+    if isloopback:
+        flags |= 0x00020000
+    mf._com.check_error(ptr[0][0].lpVtbl.Initialize(
+        ptr[0], 0, flags, int(blocksize / samplerate * 10_000_000), 0,
+        mf._ffi.cast("WAVEFORMATEXTENSIBLE *", wanted), mf._ffi.NULL))
+
+
 def _host():
     """soundcard initializes COM in its thread in a mode incompatible with Qt windows
     (dragging files breaks). So it lives in a separate thread that never ends."""
@@ -35,6 +51,8 @@ def _host():
         import soundcard
         warnings.filterwarnings("ignore", category=soundcard.SoundcardRuntimeWarning)
         _sc = soundcard
+        if hasattr(soundcard, "mediafoundation"):  # Windows
+            soundcard.mediafoundation._AudioClient.__init__ = _open_any_format
     except Exception as e:  # no sound system: the rest of the program must still work
         _error = str(e) or type(e).__name__
     _ready.set()
