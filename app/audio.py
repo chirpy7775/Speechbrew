@@ -1,5 +1,6 @@
 """Records the microphone and computer sound to 16 kHz mono WAV."""
 import errno
+import logging
 import os
 import queue
 import shutil
@@ -19,6 +20,7 @@ SILENT_PEAK = 0.0003         # a live microphone is never quieter than this, it 
 SILENT_AFTER = 10            # s of silence before the warning
 LOW_DISK = 300_000_000
 
+log = logging.getLogger("audio")
 _sc = None
 _error = ""
 _ready = threading.Event()
@@ -162,12 +164,16 @@ class _Source(threading.Thread):
                     self.device_id, self.device_name = str(device.id), str(device.name)
                     self.last = self.heard = now
                     self.error = ""
+                    log.info("recording %s from %s", self.kind, self.device_name)
                     self.reopen.clear()
                     self.opened = True
                     while not self.stop_event.is_set() and not self.reopen.is_set():
                         self._read(capture)
             except Exception as e:  # the device was disconnected: wait and try again
-                self.error = str(e) or type(e).__name__
+                error = str(e) or type(e).__name__
+                if error != self.error:  # it is tried every 2 s, one line in the log is enough
+                    log.warning("cannot record %s: %s", self.kind, error, exc_info=True)
+                self.error = error
             self.opened = False
             if self.error:
                 self.stop_event.wait(2)

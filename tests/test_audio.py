@@ -134,6 +134,17 @@ class Recording(unittest.TestCase):
         _, _, done, _ = record(find, .5, "mic")
         self.assertEqual(done, ["no microphone found"])
 
+    def test_reason_goes_to_the_log_once(self):
+        def find(kind, wanted):
+            if kind == "mic":
+                raise AssertionError
+            return Device(kind, .2)
+        with self.assertLogs("audio") as logged:
+            _, warnings, _, _ = record(find, 5)
+        self.assertEqual([line.splitlines()[0] for line in logged.output if "mic" in line.splitlines()[0]],
+                         ["WARNING:audio:cannot record mic: AssertionError"])
+        self.assertEqual(warnings, ["Not recording: microphone. Trying to reconnect."])
+
     def test_silent_microphone_warning(self):
         old, audio.SILENT_AFTER = audio.SILENT_AFTER, 1
         try:
