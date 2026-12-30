@@ -612,6 +612,7 @@ class Window(QWidget):
         self.live_soon = False
         self.rec.setEnabled(True)
         self.meter.setValue(0)
+        self.clock.setText("0:00:00")
         self.check_sound()  # warnings of this recording are no longer needed
         if error:
             self.record_warning.setText(f"Recording failed: {error}")

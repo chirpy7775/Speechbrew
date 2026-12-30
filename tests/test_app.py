@@ -53,6 +53,7 @@ class FakeRecorder(QThread):
         wav = audio.WavFile(self.path)
         while not self.stopped:
             wav.write(np.full(1600, 5000, np.int16))
+            self.elapsed.emit(65)
             time.sleep(.02)
         wav.close()
         self.done.emit("")
@@ -837,9 +838,11 @@ class App(unittest.TestCase):
         FakeJob.hold = False
         w.start_record()
         self.assertTrue(until(lambda: len(w.panel.segments) == 2, 5))
+        self.assertEqual(w.clock.text(), "0:01:05")
         w.toggle_record()
         self.assertTrue(until(lambda: w.queue.rows("done"), 5))
         spin(300)
+        self.assertEqual(w.clock.text(), "0:00:00")
         self.assertEqual((len(w.queue.rows("new")), self.texts(self.lesson)), (2, []))
         self.assertTrue(w.go.isEnabled())
         w.toggle_queue()
